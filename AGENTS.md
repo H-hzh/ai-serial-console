@@ -10,8 +10,8 @@
 | 项 | 值 |
 |---|---|
 | 这是什么 | Python 重写的串口调试助手，**所有能力都是命令**，GUI / AI / 外部 Agent 走同一条通道 |
-| 项目根 | `D:\code\tset\seriportTest` |
-| Python | `D:\ux-venv\Scripts\python.exe`（3.14.3，已装 pyserial 3.5 / PySide6 6.12 / openai 3.40 / fastmcp） |
+| 项目根 | 本仓库根目录（下面用 `python` 指代已激活环境里的解释器） |
+| Python | 任意 Python 3.10+，依赖见 `requirements.txt`（`pip install -r requirements.txt`） |
 | 控制端口 | HTTP `8766`、MCP `8765`（都只监听 `127.0.0.1`） |
 | 命令数 | 69（只读 30 / 写入 32 / 危险 7） |
 | 解析脚本 | `scripts/receive/*.py`，改文件 ≤100ms 自动热重载 |
@@ -20,9 +20,9 @@
 **最小启动**：
 
 ```bash
-cd /d/code/tset/seriportTest
-/d/ux-venv/Scripts/python.exe runsd.py --serve        # 无界面常驻，给 Agent 用
-/d/ux-venv/Scripts/python.exe tools/rpc.py health     # 确认活着，返回 69 条命令
+cd <本仓库根目录>
+python runsd.py --serve        # 无界面常驻，给 Agent 用
+python tools/rpc.py health     # 确认活着，返回 69 条命令
 ```
 
 ---
@@ -81,9 +81,9 @@ curl -s --noproxy '*' -X POST http://127.0.0.1:8766/call \
      -d '{"command":"frames.tail","args":{"n":5}}'
 
 # ② 自带客户端（输出已格式化，省得自己解析）
-/d/ux-venv/Scripts/python.exe tools/rpc.py call frames.tail '{"n":5}'
-/d/ux-venv/Scripts/python.exe tools/rpc.py call port.close '{}' --danger   # 危险命令
-/d/ux-venv/Scripts/python.exe tools/rpc.py status
+python tools/rpc.py call frames.tail '{"n":5}'
+python tools/rpc.py call port.close '{}' --danger   # 危险命令
+python tools/rpc.py status
 
 # ③ MCP（给 WorkBuddy / Claude Desktop 挂连接器用）
 #    http://127.0.0.1:8765/mcp
@@ -224,7 +224,7 @@ rpc.py call macro.loop_stop              # 立刻停，不用等当前轮跑完
 rpc.py call script.create '{"name":"dev_a","code":"def parse(raw):\n    ..."}'
 
 # 方式二：拿到路径自己写文件，效果一样
-#   D:\code\tset\seriportTest\scripts\receive\dev_a.py
+#   <本仓库根目录>/scripts/receive/dev_a.py
 ```
 
 ⚠️ **写文件不会自动激活**。热重载只对"当前已激活的那个脚本"生效；
@@ -482,9 +482,9 @@ docs/COMMANDS.md      命令参考（自动生成）
 ## 9. 改动后必跑的回归
 
 ```bash
-/d/ux-venv/Scripts/python.exe runsd.py --selftest        # 59 项，必须全 PASS
-/d/ux-venv/Scripts/python.exe tests/smoke_ui.py          # 界面两个标签页 + 类型切换
-/d/ux-venv/Scripts/python.exe tools/gen_docs.py --check  # 文档与命令表一致
+python runsd.py --selftest        # 59 项，必须全 PASS
+python tests/smoke_ui.py          # 界面两个标签页 + 类型切换
+python tools/gen_docs.py --check  # 文档与命令表一致
 ```
 
 改了命令表就重跑 `python tools/gen_docs.py` 重新生成命令参考，否则 `--check` 会失败。

@@ -28,10 +28,26 @@
 
 ## 快速开始
 
-```bash
-# 依赖（本机已装在 D:\ux-venv）
-pip install pyserial PySide6 openai fastmcp
+需要 Python 3.10+。建议在虚拟环境里装依赖（任选其一）：
 
+```bash
+# Windows
+python -m venv .venv && .venv\Scripts\activate
+pip install -r requirements.txt
+
+# macOS / Linux
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+> `requirements.txt`：`pyserial` / `PySide6` / `openai` / `fastmcp`。核心收发、脚本、网络、GUI 全平台可用。
+> 少数工具是 Windows 专属且**不影响主程序**：`tools/to_csv.py`（需 `pip install pywin32` + Excel）、
+> `tools/dap_reset.py` / `tools/wholock.py`（用系统 API，无第三方依赖）。
+> 校准工具另需可选环境变量 `MD32_PROJECT_DIR`（指向固件工程目录），仅用校准功能时才需要。
+
+之后所有命令都用同一个 `python`（已激活环境里的解释器）：
+
+```bash
 # 图形界面（默认在 127.0.0.1:8765 起 MCP 服务）
 python runsd.py
 

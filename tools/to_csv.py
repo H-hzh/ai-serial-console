@@ -13,8 +13,6 @@ import csv
 import sys
 from pathlib import Path
 
-import win32com.client as win32
-
 
 def _cell(value):
     """数字规整：整数浮点写成整数，其余原样（保留完整精度）。"""
@@ -28,6 +26,13 @@ def _cell(value):
 
 
 def convert(path: Path) -> list[Path]:
+    # Excel COM 仅 Windows 可用，且需 pywin32；延迟导入避免其它平台 import 失败
+    try:
+        import win32com.client as win32
+    except ImportError:
+        raise RuntimeError(
+            "to_csv 需要 Windows + pywin32 + 已安装 Excel：pip install pywin32"
+        ) from None
     app = win32.DispatchEx("Excel.Application")
     app.Visible = False
     app.DisplayAlerts = False

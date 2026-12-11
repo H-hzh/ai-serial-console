@@ -1,6 +1,6 @@
 """查谁占着某个文件：走 Windows Restart Manager（rstrtmgr.dll）。
 
-用法：  python _wholock.py "D:\\path\\to\\file.xlsx"
+用法：  python tools/wholock.py "<表格文件路径>"
 不给路径就用下面 DEFAULT 里的那个。
 """
 
