@@ -1,0 +1,45 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 测试数据：导出的 CSV/TXT/JSON（uid 校准原始数据、抓帧导出）
+exports/
+
+# 测试截图与临时截图
+tests/*.png
+*.png
+
+# 调试 / 临时文件
+*.bak
+*.bak_*
+*.orig
+*.tmp
+*_dbg.py
+_hang_script.py
+gui_live*.png
+
+# WorkBuddy 工作日志（项目私有信息）
+.workbuddy/
+
+# 运行时产生的会话状态（代码不依赖，启动后自动重建）
+profiles/*.jsonl
+profiles/send_history.json
+profiles/net_hosts.json
+profiles/settings.json
+profiles/sessions.json
+profiles/modbus_map.json
+
+# 演示/自测时生成的解析脚本（非项目源码）
+scripts/receive/ef_demo.py
+scripts/receive/selftest_parser.py
+scripts/receive/w2l8ws_parser.py
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+DESKTOP.INI

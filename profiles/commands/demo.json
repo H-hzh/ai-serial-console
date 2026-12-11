@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "demo",
+  "items": [
+    {
+      "label": "A",
+      "data": "EF EF 06 03 00 64 00 C8 01 2C",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": true
+    },
+    {
+      "label": "B",
+      "data": "EF EF 06 04 02 58 03 20 00 0A",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": true
+    },
+    {
+      "label": "C-禁用",
+      "data": "EF EF 04 03 00 00",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    }
+  ]
+}

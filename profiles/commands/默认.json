@@ -1,0 +1,153 @@
+{
+  "version": 1,
+  "name": "默认",
+  "items": [
+    {
+      "label": "读8寄存器",
+      "data": "00 01 00 00 00 06 01 04 00 00 00 08",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "读16寄存器",
+      "data": "00 01 00 00 00 06 02 04 00 00 00 08",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "读32寄存器",
+      "data": "00 01 00 00 00 06 03 04 00 00 00 08",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "00 01 00 00 00 06 04 04 00 00 00 08",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "00 01 00 00 00 06 05 04 00 00 00 10",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "00 01 00 00 00 06 06 04 00 00 00 10",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "00 01 00 00 00 06 07 04 00 00 00 10",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": true
+    },
+    {
+      "label": "",
+      "data": "00 01 00 00 00 06 08 04 00 00 00 2A",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "00 01 00 00 00 06 09 04 00 00 00 2A",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 03 FF 00 FE",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 10 FF 01 92 25 3B CC A4 61 30 58 50 36 31 32 01 41",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 03 01 01 01",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 03 02 01 02",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 03 03 01 03",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 03 04 01 04",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 03 05 01 05",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 03 06 01 06",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 03 07 01 07",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 03 08 01 08",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    },
+    {
+      "label": "",
+      "data": "FE FE 03 09 01 09",
+      "encoding": "hex",
+      "eol": "none",
+      "enabled": false
+    }
+  ]
+}

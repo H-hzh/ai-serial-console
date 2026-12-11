@@ -1,0 +1,226 @@
+"""帧模型、环形缓冲与断帧策略。"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+
+from .framing import FramingRule
+
+
+@dataclass
+class Frame:
+    seq: int
+    ts: float
+    raw: bytes
+    direction: str = "rx"
+    fields: dict | None = None
+    note: str = ""
+    src: str = ""
+
+    def to_dict(self, with_fields: bool = True) -> dict:
+        out = {
+            "seq": self.seq,
+            "ts": time.strftime("%H:%M:%S", time.localtime(self.ts)) + f".{int(self.ts * 1000) % 1000:03d}",
+            "dir": self.direction,
+            "len": len(self.raw),
+            "hex": " ".join(f"{b:02X}" for b in self.raw),
+        }
+        if self.src:
+            out["src"] = self.src
+        if self.note:
+            out["note"] = self.note
+        if with_fields:
+            out["fields"] = self.fields
+        return out
+
+
+class FrameBuffer:
+    """有界环形缓冲。AI 观察数据只允许通过 tail/capture，避免上下文爆炸。"""
+
+    def __init__(self, capacity: int = 2000) -> None:
+        self.capacity = capacity
+        self._frames: list[Frame] = []
+        self._lock = threading.RLock()
+        self._seq = 0
+        self.total_bytes = 0
+        self.total_frames = 0
+
+    def next_seq(self) -> int:
+        with self._lock:
+            self._seq += 1
+            return self._seq
+
+    def append(self, frame: Frame) -> None:
+        with self._lock:
+            self._frames.append(frame)
+            self.total_frames += 1
+            self.total_bytes += len(frame.raw)
+            if len(self._frames) > self.capacity:
+                del self._frames[: len(self._frames) - self.capacity]
+
+    def tail(self, n: int = 20, with_fields: bool = True) -> list[dict]:
+        with self._lock:
+            items = self._frames[-max(1, n):]
+            return [f.to_dict(with_fields) for f in items]
+
+    def frames_since(self, seq: int, with_fields: bool = True) -> list[dict]:
+        with self._lock:
+            return [f.to_dict(with_fields) for f in self._frames if f.seq > seq]
+
+    def raw_frames(self, n: int = 50) -> list[Frame]:
+        with self._lock:
+            return list(self._frames[-max(1, n):])
+
+    def last_seq(self) -> int:
+        with self._lock:
+            return self._frames[-1].seq if self._frames else 0
+
+    def resize(self, capacity: int) -> int:
+        """调整上限；超出部分从最旧的开始丢。"""
+        with self._lock:
+            self.capacity = max(100, int(capacity))
+            if len(self._frames) > self.capacity:
+                del self._frames[: len(self._frames) - self.capacity]
+            return self.capacity
+
+    def clear(self) -> int:
+        with self._lock:
+            count = len(self._frames)
+            self._frames.clear()
+            return count
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._frames)
+
+
+class FramingPolicy:
+    """两种断帧模式：
+
+    gap（默认，零回归）——字节流停止 gap_ms 后切成一帧，与常见串口助手一致；
+    rules ——按协议结构定界（帧头/长度/帧尾/校验），解决连续发送粘包与 TCP 字节流无边界。
+
+    规则模式下 feed() 会立刻把凑齐的完整帧放进 _ready 队列；半包留在 _acc 等下一片；
+    ready() 只看队列，不再依赖时间，所以设备不间断发送也能正确切分。
+    """
+
+    def __init__(self, gap_ms: int = 15, max_frame_bytes: int = 8192,
+                 rules: list[FramingRule] | None = None) -> None:
+        self.gap = max(1, gap_ms) / 1000.0
+        self.max_frame_bytes = max_frame_bytes
+        self.rules: list[FramingRule] = list(rules or [])
+        self._acc = bytearray()
+        self._last_byte_ts = 0.0
+        self._ready: deque[bytes] = deque()
+
+    @property
+    def mode(self) -> str:
+        return "rules" if self.rules else "gap"
+
+    def set_rules(self, rules: list[FramingRule] | None) -> None:
+        """运行时换规则（不打断已建立的连接）。"""
+        self.rules = list(rules or [])
+        self._acc.clear()
+        self._ready.clear()
+
+    def feed(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        if self.rules:
+            self._acc.extend(chunk)
+            self._last_byte_ts = time.time()
+            self._extract()
+            self._bound()
+        else:
+            self._acc.extend(chunk)
+            self._last_byte_ts = time.time()
+            if len(self._acc) >= self.max_frame_bytes:
+                self.pop()
+
+    def _bound(self) -> None:
+        """防止噪声把缓冲撑爆：超限且没有帧头时从头丢到只剩一个最大帧。"""
+        if len(self._acc) <= self.max_frame_bytes:
+            return
+        if self._find_header() < 0:
+            del self._acc[:len(self._acc) - self.max_frame_bytes]
+
+    def _find_header(self) -> int:
+        """返回缓冲里最早的可能帧起点；没有明确帧头（raw/modbus）返回 0。"""
+        best = -1
+        for rule in self.rules:
+            if rule.header:
+                idx = bytes(self._acc).find(rule.header)
+            elif rule.mode in ("raw", "modbus"):
+                idx = 0
+            else:
+                idx = -1
+            if idx >= 0 and (best < 0 or idx < best):
+                best = idx
+        return best
+
+    def _extract(self) -> None:
+        """循环切出所有完整帧；假帧头则跳过一个字节重找。"""
+        guard = 0
+        while self._acc and guard < 10000:
+            guard += 1
+            start = self._find_header()
+            if start < 0:
+                # 没有帧头：丢弃前面的噪声，只保留末尾 max(header)-1 字节
+                max_head = max((len(r.header) for r in self.rules if r.header), default=0)
+                if max_head and len(self._acc) > max_head - 1:
+                    del self._acc[:len(self._acc) - (max_head - 1)]
+                break
+            if start > 0:
+                del self._acc[:start]
+            size = 0
+            hit: FramingRule | None = None
+            for rule in self.rules:
+                if rule.header and not self._acc.startswith(rule.header):
+                    continue
+                n = rule.frame_length(bytes(self._acc))
+                if n > 0 and rule.matches(bytes(self._acc[:n])):
+                    hit, size = rule, n
+                    break
+            if hit is None:
+                # 可能是假帧头或半包：半包（长度不够）直接等下一片；
+                # 有足够字节但校验不过，丢一个字节重找
+                incomplete = any(
+                    (not r.header or self._acc.startswith(r.header))
+                    and r.frame_length(bytes(self._acc)) == 0
+                    for r in self.rules
+                )
+                if incomplete and len(self._acc) < self.max_frame_bytes:
+                    break
+                del self._acc[:1]
+                continue
+            self._ready.append(bytes(self._acc[:size]))
+            del self._acc[:size]
+
+    def ready(self, now: float | None = None) -> bool:
+        if self.rules:
+            return bool(self._ready)
+        if not self._acc:
+            return False
+        now = time.time() if now is None else now
+        return (now - self._last_byte_ts) >= self.gap
+
+    def pop(self) -> bytes | None:
+        if self.rules:
+            return self._ready.popleft() if self._ready else None
+        if not self._acc:
+            return None
+        out = bytes(self._acc)
+        self._acc.clear()
+        return out
+
+    def pending(self) -> int:
+        """当前还没凑齐的半包字节数（gap 模式下恒为 0）。"""
+        return len(self._acc) if self.rules else 0
+
+    def reset(self) -> None:
+        self._acc.clear()
+        self._last_byte_ts = 0.0
+        self._ready.clear()

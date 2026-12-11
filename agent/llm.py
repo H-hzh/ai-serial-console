@@ -1,0 +1,153 @@
+"""内置 AI 代理：OpenAI 兼容协议的 tool calling 循环。
+
+兼容 MiMo / DeepSeek 等任何提供 /v1/chat/completions 的服务：
+    OPENAI_BASE_URL=https://api.deepseek.com/v1
+    OPENAI_API_KEY=sk-...
+    OPENAI_MODEL=deepseek-chat
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+from core.bus import CommandBus
+
+from .prompt import SYSTEM_PROMPT
+from .tools import build_tools
+
+MAX_TOOL_ROUNDS = 8
+
+
+@dataclass
+class LLMConfig:
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+    temperature: float = 0.2
+    max_rounds: int = MAX_TOOL_ROUNDS
+    allow_dangerous: bool = False
+    history_limit: int = 24
+
+    @classmethod
+    def from_env(cls) -> "LLMConfig":
+        return cls(
+            base_url=os.environ.get("OPENAI_BASE_URL", ""),
+            api_key=os.environ.get("OPENAI_API_KEY", ""),
+            model=os.environ.get("OPENAI_MODEL", ""),
+            allow_dangerous=os.environ.get("SERIPORT_AI_ALLOW_DANGEROUS", "") == "1",
+        )
+
+    def ready(self) -> bool:
+        return bool(self.api_key and self.model)
+
+    def public(self) -> dict:
+        """给界面用的配置快照，绝不回传 api_key 明文。"""
+        return {
+            "base_url": self.base_url or "(默认 https://api.openai.com/v1)",
+            "model": self.model,
+            "api_key_set": bool(self.api_key),
+            "allow_dangerous": self.allow_dangerous,
+        }
+
+
+@dataclass
+class AgentResult:
+    reply: str = ""
+    tool_calls: list[dict] = field(default_factory=list)
+    rounds: int = 0
+    elapsed_ms: int = 0
+    error: str | None = None
+
+
+class AgentLoop:
+    def __init__(self, bus: CommandBus, config: LLMConfig | None = None,
+                 on_event: Callable[[dict], None] | None = None) -> None:
+        self.bus = bus
+        self.config = config or LLMConfig.from_env()
+        self.on_event = on_event or (lambda e: None)
+        self.history: list[dict] = []
+
+    # ---------- 对外 ----------
+    def ask(self, message: str) -> AgentResult:
+        started = time.time()
+        if not self.config.ready():
+            return AgentResult(
+                error="未配置模型：需要 api_key 与 model（可用环境变量 OPENAI_API_KEY / OPENAI_MODEL）"
+            )
+        try:
+            from openai import OpenAI
+        except ImportError:
+            return AgentResult(error="未安装 openai SDK：pip install openai")
+
+        client = OpenAI(
+            api_key=self.config.api_key,
+            base_url=self.config.base_url or None,
+        )
+        tools = build_tools(self.bus, allow_dangerous=self.config.allow_dangerous)
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        messages.extend(self.history[-self.config.history_limit:])
+        messages.append({"role": "user", "content": message})
+
+        calls: list[dict] = []
+        for round_no in range(1, self.config.max_rounds + 1):
+            try:
+                resp = client.chat.completions.create(
+                    model=self.config.model,
+                    messages=messages,
+                    tools=tools,
+                    temperature=self.config.temperature,
+                )
+            except Exception as exc:  # noqa: BLE001 - 网络/额度/鉴权错误统一回报
+                self.on_event({"type": "ai_error", "message": str(exc)})
+                return AgentResult(error=f"模型调用失败: {exc}",
+                                   rounds=round_no - 1,
+                                   elapsed_ms=int((time.time() - started) * 1000))
+
+            msg = resp.choices[0].message
+            tool_calls = getattr(msg, "tool_calls", None)
+            if not tool_calls:
+                text = msg.content or ""
+                self.history.extend([{"role": "user", "content": message},
+                                     {"role": "assistant", "content": text}])
+                return AgentResult(reply=text, tool_calls=calls, rounds=round_no,
+                                   elapsed_ms=int((time.time() - started) * 1000))
+
+            messages.append({
+                "role": "assistant",
+                "content": msg.content or "",
+                "tool_calls": [
+                    {"id": tc.id, "type": "function",
+                     "function": {"name": tc.function.name, "arguments": tc.function.arguments}}
+                    for tc in tool_calls
+                ],
+            })
+            for tc in tool_calls:
+                name = tc.function.name
+                raw_args = tc.function.arguments or "{}"
+                try:
+                    args = json.loads(raw_args) if raw_args.strip() else {}
+                except json.JSONDecodeError:
+                    args = {}
+                result = self.bus.call(name, args, source="ai",
+                                       allow_dangerous=self.config.allow_dangerous)
+                calls.append({"name": name, "args": args, "ok": result.get("ok"),
+                              "elapsed_ms": result.get("elapsed_ms")})
+                self.on_event({"type": "ai_tool", "name": name, "args": args, "ok": result.get("ok")})
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": json.dumps(result, ensure_ascii=False)[:8000],
+                })
+
+        return AgentResult(
+            reply="已达到工具调用轮数上限，先停在这里。可以让我继续。",
+            tool_calls=calls, rounds=self.config.max_rounds,
+            elapsed_ms=int((time.time() - started) * 1000),
+        )
+
+    def reset(self) -> None:
+        self.history.clear()
