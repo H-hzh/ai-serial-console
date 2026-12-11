@@ -105,8 +105,11 @@ python tools/rpc.py status
 
 `GET /health` 看存活，`GET /commands` 拿全部 schema，`GET /audit` 看谁干了什么。
 
-> 界面上的 AI 对话面板**默认收起**（省屏幕），点标签栏右上角「AI 控制 ▸」或按 `Ctrl+I` 展开。
+> 界面上的 AI 对话面板**默认收起**（省屏幕）。展开：顶栏「AI 控制 ▸」按钮、`Ctrl+I`、右缘竖向拉手、左侧「AI 助手」导航项（第一次点）；
+> 收起：面板头部 `×`、展开态面板左缘拉手、顶栏按钮再点一次、`Ctrl+I`、再点一次「AI 助手」导航项。收起后导航高亮自动回到之前选中的项。
+> 拉手始终可见（收起贴右缘 / 展开贴面板左缘），顶栏按钮文字随状态切换 `▸/◂`。
 > 收起不影响任何命令能力——AI 控制走的是总线，不是那个面板。
+> 界面为深色主题（顶栏可切浅色），整体布局见 `tests/ui_mockup_v2.html` 效果图。
 
 ---
 
@@ -472,6 +475,10 @@ tools/rpc.py          控制客户端 CLI
 tools/gen_docs.py     从命令表生成 docs/COMMANDS.md
 ui/main_window.py     PySide6 界面
 tests/smoke_ui.py     界面冒烟测试（产出截图）
+tests/check_ai_handle.py  AI 面板双向拉手 / 头部 × 收起 / 顶栏按钮状态化 / 不遮挡底部按钮验证（25 项）
+tests/check_nav_combo.py  导航高亮互斥 + 标签页联动 + AI 助手项开关面板 + 工作空间折叠 + 统一 chevron 箭头验证（23 项）
+tests/check_profile_delete.py  配置行删除按钮：确认删除 / 取消保留 / dangerous 放行 / 空下拉框保护（7 项）
+tests/check_startup_layout.py  启动布局：show() 后默认尺寸按屏幕比例自适应（防压到最小）+ 字体警告 + 左栏宽度 + 会话/配置两行 + 拉手避让（8 项）
 tests/demo_agent_control.py  外部 Agent 控制全流程演示（可当接入模板）
 runsd.py              入口：GUI / --cli / --serve / --selftest
 scripts/receive/      解析脚本目录
@@ -484,6 +491,10 @@ docs/COMMANDS.md      命令参考（自动生成）
 ```bash
 python runsd.py --selftest        # 59 项，必须全 PASS
 python tests/smoke_ui.py          # 界面两个标签页 + 类型切换
+python tests/check_ai_handle.py   # AI 面板双向拉手 + 头部 × 收起 + 不挡按钮 25 项
+python tests/check_nav_combo.py   # 导航互斥 + AI助手开关 + 工作空间折叠 + 统一箭头 23 项
+python tests/check_profile_delete.py  # 配置行删除按钮：确认删除 / 取消 / dangerous 7 项
+python tests/check_startup_layout.py  # 启动布局 / 默认尺寸 / 字体警告 / 左栏宽度 / 拉手避让 8 项
 python tools/gen_docs.py --check  # 文档与命令表一致
 ```
 

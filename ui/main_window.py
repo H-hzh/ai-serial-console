@@ -7,20 +7,22 @@
 from __future__ import annotations
 
 import queue
+import tempfile
 import threading
 from collections import deque
 from html import escape as html_escape
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import (QColor, QFont, QKeySequence, QShortcut, QTextCharFormat,
-                          QTextCursor, QTextDocument)
+from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer
+from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap,
+                          QShortcut, QTextCharFormat, QTextCursor, QTextDocument)
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
-    QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
-    QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter, QStatusBar, QTabWidget,
-    QTableWidget,
-    QTableWidgetItem, QTextBrowser, QTextEdit, QVBoxLayout, QWidget,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
+    QFormLayout, QFrame, QGraphicsDropShadowEffect, QGroupBox, QHBoxLayout, QHeaderView,
+    QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QScrollArea,
+    QSizePolicy, QSpinBox, QSplitter, QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem,
+    QTextBrowser, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 from agent.llm import AgentLoop, LLMConfig
@@ -29,6 +31,139 @@ BAUDS = ["9600", "19200", "38400", "57600", "115200", "230400", "460800", "92160
 KINDS = ["串口", "TCP 客户端", "TCP 服务端", "UDP"]
 CHECKSUMS = ["crc16_modbus", "crc16_ccitt", "crc8", "lrc", "sum8", "sum16", "xor8"]
 RX_CACHE = 800
+
+# ---------------------------------------------------------------- 主题样式
+# 视觉对齐 tests/ui_mockup_v2.html：深色为默认，可切浅色。
+_THEME_VARS = {
+    "dark": dict(bg="#0b1020", bg2="#0f1629", panel="#131c33", panel2="#18223c",
+                 line="#26355c", line2="#1e2b4d", txt="#e8eefc", txt2="#a9b6d4",
+                 txt3="#6c7ba3", blue="#4d8dff", green="#2fd47a", amber="#f5b74a",
+                 red="#f06a6a", purple="#9a7bff", cyan="#2ed7c2", pill="#1c2f5c",
+                 rxbg="#0d1426", sel="#1c2f5c"),
+    "light": dict(bg="#f4f7fd", bg2="#eaf0fa", panel="#ffffff", panel2="#f7f9fe",
+                  line="#dce4f2", line2="#e8eef8", txt="#1a2440", txt2="#4a5b7e",
+                  txt3="#8493b2", blue="#2f6bdf", green="#1a9e5a", amber="#c8871a",
+                  red="#c83838", purple="#7452d6", cyan="#169e8e", pill="#e8f0ff",
+                  rxbg="#ffffff", sel="#dceaff"),
+}
+
+
+_ARROW_CACHE: dict[tuple[str, str], str] = {}
+
+
+def _arrow_png(kind: str, color: str) -> str:
+    """渲染 chevron 箭头为临时 PNG，供 QSS 的 image:url() 使用。
+
+    Qt 样式表不支持 CSS 透明边框三角，直接写 ::down-arrow 会得到方块或空白。
+    下拉框和数字框共用同一组图片，保证箭头形状/颜色/粗细一致。
+    """
+    key = (kind, color)
+    if key in _ARROW_CACHE:
+        return _ARROW_CACHE[key]
+    d = "M3 6 L8 11 L13 6" if kind == "down" else "M3 10 L8 5 L13 10"
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">'
+        f'<path d="{d}" stroke="{color}" stroke-width="2" fill="none" '
+        'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    )
+    img = QImage(32, 32, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(img)
+    QSvgRenderer(QByteArray(svg.encode())).render(painter)
+    painter.end()
+    path = Path(tempfile.gettempdir()) / ("seriport_arrow_%s_%s.png" % (kind, color.lstrip("#")))
+    img.save(str(path))
+    url = str(path).replace("\\", "/")
+    _ARROW_CACHE[key] = url
+    return url
+
+
+def build_qss(theme: str) -> str:
+    v = _THEME_VARS[theme]
+    arrow_down = _arrow_png("down", v["txt2"])
+    arrow_up = _arrow_png("up", v["txt2"])
+    return f"""
+    /* 用 pt 而不是 px：px 会让 QFont.pointSize() 变成 -1，QComboBox 首次弹窗时 Qt 会报警 */
+    QWidget{{background:{v['bg']};color:{v['txt']};font-family:'Microsoft YaHei','Segoe UI',sans-serif;font-size:9pt;}}
+    QMainWindow,QDialog{{background:{v['bg']};}}
+    QToolTip{{background:{v['panel2']};color:{v['txt']};border:1px solid {v['line']};border-radius:6px;padding:4px 8px;}}
+    /* 顶栏 */
+    #topbar{{background:{v['bg2']};border-bottom:1px solid {v['line2']};}}
+    #topbar QLabel#logo{{background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 {v['blue']},stop:1 {v['purple']});
+        color:#fff;border-radius:9px;font-size:16px;font-weight:700;qproperty-alignment:AlignCenter;}}
+    #topbar QLabel#brand{{font-size:15px;font-weight:600;color:{v['txt']};}}
+    #topbar QLabel#ver{{color:{v['blue']};background:{v['pill']};border-radius:6px;padding:2px 7px;font-size:10px;font-weight:600;}}
+    #topbar QLabel#connbadge{{color:{v['green']};background:{v['panel']};border:1px solid {v['line']};
+        border-radius:8px;padding:5px 12px;font-weight:600;}}
+    /* 导航 */
+    #navpane{{background:{v['bg2']};border-right:1px solid {v['line2']};}}
+    QLabel#navtitle,QPushButton#navtitle{{color:{v['txt3']};font-size:10px;letter-spacing:1px;padding:6px 12px;}}
+    QPushButton#navtitle{{background:transparent;border:0;text-align:left;}}
+    QPushButton#navtitle:hover{{color:{v['txt2']};}}
+    QPushButton.navitem{{background:transparent;color:{v['txt2']};border:0;border-radius:9px;
+        text-align:left;padding:5px 12px;font-size:12px;min-height:28px;}}
+    QPushButton.navitem:hover{{background:{v['panel']};color:{v['txt']};}}
+    QPushButton.navitem:checked{{background:{v['pill']};color:{v['blue']};font-weight:600;border-left:3px solid {v['blue']};}}
+    QFrame.devcard{{background:{v['panel']};border:1px solid {v['line']};border-radius:11px;}}
+    /* 分组框 */
+    QGroupBox{{background:{v['panel']};border:1px solid {v['line']};border-radius:11px;
+        margin-top:14px;padding:10px 8px 8px 8px;font-weight:600;color:{v['txt2']};}}
+    QGroupBox::title{{subcontrol-origin:margin;left:12px;top:0px;padding:0 6px;color:{v['txt2']};}}
+    /* 按钮 */
+    QPushButton{{background:{v['panel']};color:{v['txt2']};border:1px solid {v['line']};
+        border-radius:8px;padding:5px 11px;}}
+    QPushButton:hover{{border-color:{v['blue']};color:{v['blue']};}}
+    QPushButton:pressed{{background:{v['pill']};}}
+    QPushButton:checked{{background:{v['blue']};color:#fff;border-color:{v['blue']};}}
+    QPushButton:disabled{{color:{v['txt3']};border-color:{v['line2']};}}
+    QPushButton#btn_send{{background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 {v['blue']},stop:1 #2f6bdf);
+        color:#fff;font-weight:600;border:0;padding:7px 20px;}}
+    QPushButton#btn_send:hover{{background:{v['blue']};color:#fff;}}
+    QToolButton{{background:{v['panel2']};color:{v['txt2']};border:1px solid {v['line']};border-radius:7px;padding:4px 9px;}}
+    QToolButton:hover{{border-color:{v['blue']};color:{v['blue']};}}
+    /* 输入控件 */
+    QComboBox,QLineEdit,QSpinBox{{background:{v['panel']};color:{v['txt']};border:1px solid {v['line']};
+        border-radius:7px;padding:4px 9px;min-height:22px;selection-background-color:{v['blue']};}}
+    QComboBox:hover,QLineEdit:hover,QSpinBox:hover{{border-color:{v['blue']};}}
+    QComboBox QAbstractItemView{{background:{v['panel']};color:{v['txt']};border:1px solid {v['line']};
+        border-radius:7px;outline:none;selection-background-color:{v['pill']};selection-color:{v['blue']};}}
+    QComboBox QAbstractItemView::item{{min-height:24px;padding:3px 8px;}}
+    /* 箭头：下拉框与数字框共用同一组 chevron 图片，形状/颜色/粗细一致 */
+    QComboBox::drop-down{{width:18px;border:0;subcontrol-origin:padding;subcontrol-position:right center;}}
+    QComboBox::down-arrow{{image:url({arrow_down});width:11px;height:7px;}}
+    QSpinBox::up-button,QSpinBox::down-button{{width:18px;background:transparent;border:0;subcontrol-origin:border;}}
+    QSpinBox::up-button{{subcontrol-position:top right;}}
+    QSpinBox::down-button{{subcontrol-position:bottom right;}}
+    QSpinBox::up-arrow{{image:url({arrow_up});width:11px;height:6px;}}
+    QSpinBox::down-arrow{{image:url({arrow_down});width:11px;height:6px;}}
+    /* 标签页 */
+    QTabWidget::pane{{border:1px solid {v['line2']};border-radius:8px;background:{v['bg']};}}
+    QTabBar::tab{{background:transparent;color:{v['txt3']};padding:8px 16px;border-bottom:2px solid transparent;}}
+    QTabBar::tab:hover{{color:{v['txt2']};}}
+    QTabBar::tab:selected{{color:{v['blue']};font-weight:600;border-bottom-color:{v['blue']};}}
+    /* 表格 */
+    QTableWidget{{background:{v['bg']};alternate-background-color:{v['panel']};color:{v['txt']};
+        border:1px solid {v['line2']};border-radius:8px;gridline-color:{v['line2']};}}
+    QHeaderView::section{{background:{v['bg2']};color:{v['txt3']};border:0;border-bottom:1px solid {v['line2']};
+        padding:6px 10px;font-weight:500;}}
+    QTableWidget::item:selected{{background:{v['sel']};}}
+    /* 文本区 */
+    QTextEdit,QTextBrowser{{background:{v['rxbg']};color:{v['txt']};border:1px solid {v['line2']};
+        border-radius:8px;padding:6px;}}
+    /* 帧详情 */
+    #detailpane{{background:{v['panel']};border-top:1px solid {v['line']};}}
+    #detailpane QLabel{{font-family:'Cascadia Mono',Consolas,monospace;}}
+    /* 状态栏 */
+    QStatusBar{{background:{v['bg2']};color:{v['txt2']};border-top:1px solid {v['line2']};}}
+    QStatusBar QLabel{{color:{v['txt2']};}}
+    QScrollBar:vertical{{background:{v['bg2']};width:10px;border:0;margin:0;}}
+    QScrollBar::handle:vertical{{background:{v['line']};border-radius:5px;min-height:24px;}}
+    QScrollBar::handle:vertical:hover{{background:{v['txt3']};}}
+    QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{{height:0;}}
+    QSplitter::handle{{background:{v['line2']};}}
+    QSplitter::handle:horizontal{{width:1px;}}
+    QSplitter::handle:vertical{{height:1px;}}
+    """
 
 
 class HistoryLineEdit(QLineEdit):
@@ -316,6 +451,8 @@ class MainWindow(QMainWindow):
     def __init__(self, app) -> None:
         super().__init__()
         self.app = app
+        self.theme = "dark"
+        self.setStyleSheet(build_qss(self.theme))
         self.queue = app.events.subscribe()
         self.ai_result_q: queue.Queue = queue.Queue()
         self.ai_busy = False
@@ -323,7 +460,10 @@ class MainWindow(QMainWindow):
         self.agent = AgentLoop(app.bus, LLMConfig.from_env(),
                                on_event=lambda e: self.queue.put(e))
         self.setWindowTitle("串口调试助手 · AI 可控版")
-        self.resize(1380, 820)
+        # 默认尺寸按 2560×1600 屏幕下的 1642×1417 换算比例，随当前屏幕自适应
+        # 1642/2560 ≈ 64.14%，1417/1600 ≈ 88.56%
+        self.resize(*self._default_size())
+        self.setMinimumSize(960, 560)
         self._build_ui()
         self._refresh_all()
 
@@ -332,43 +472,379 @@ class MainWindow(QMainWindow):
         self.timer.start(60)
 
     # ---------------- 布局 ----------------
+    def _build_topbar(self) -> QWidget:
+        """顶栏：品牌 + 连接徽章 + 主题切换 + 设置（对齐效果图 topbar）。"""
+        bar = QWidget()
+        bar.setObjectName("topbar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(12, 6, 12, 6)
+        lay.setSpacing(10)
+
+        logo = QLabel("⌁")
+        logo.setObjectName("logo")
+        logo.setFixedSize(30, 30)
+        lay.addWidget(logo)
+        brand = QLabel("AI Serial Console")
+        brand.setObjectName("brand")
+        lay.addWidget(brand)
+        ver = QLabel("v2.0")
+        ver.setObjectName("ver")
+        lay.addWidget(ver)
+
+        lay.addSpacing(18)
+        self.lb_target = QLabel("未连接")
+        self.lb_target.setObjectName("connbadge")
+        lay.addWidget(self.lb_target)
+        lay.addStretch(1)
+
+        self.btn_theme = QPushButton("◐ 浅色" if self.theme == "dark" else "◑ 深色")
+        self.btn_theme.setToolTip("切换深/浅主题")
+        self.btn_theme.clicked.connect(self._toggle_theme)
+        lay.addWidget(self.btn_theme)
+
+        btn_ai = QPushButton("AI 控制 ▸")
+        btn_ai.setToolTip("展开 / 收起 AI 面板（Ctrl+I）")
+        btn_ai.setCheckable(True)
+        btn_ai.clicked.connect(lambda checked: (self.btn_ai_toggle.setChecked(checked),
+                                                self._toggle_ai_panel(checked))
+                               if hasattr(self, "btn_ai_toggle") else None)
+        self.btn_ai_top = btn_ai
+        lay.addWidget(btn_ai)
+
+        btn_set = QPushButton("⚙ 设置")
+        btn_set.clicked.connect(self._open_settings)
+        lay.addWidget(btn_set)
+        return bar
+
+    def _toggle_theme(self) -> None:
+        self.theme = "light" if self.theme == "dark" else "dark"
+        self.setStyleSheet(build_qss(self.theme))
+        self.btn_theme.setText("◐ 浅色" if self.theme == "dark" else "◑ 深色")
+        v = _THEME_VARS[self.theme]
+        for w in (getattr(self, "lb_dev_state", None), getattr(self, "lb_dev_ver", None),
+                  getattr(self, "lb_dev_up", None)):
+            if w:
+                w.setStyleSheet(f"color:{v['txt2']};font-size:11px;")
+        # 深/浅色下更新富文本接收区的前景色
+        self._rerender_rx()
+
+    def _toggle_nav_modules(self) -> None:
+        """点「工作空间」标题折叠 / 展开导航模块，箭头随状态变。"""
+        visible = not self.nav_items_host.isVisible()
+        self.nav_items_host.setVisible(visible)
+        self.nav_title.setText(("▾ " if visible else "▸ ") + "工作空间")
+
+    def _check_nav(self, name: str) -> None:
+        """导航高亮互斥：只留一项选中。"""
+        for key, btn in getattr(self, "nav_buttons", {}).items():
+            btn.setChecked(key == name)
+        if name != "AI 助手":
+            self._last_nav = name
+
+    def _sync_nav_from_tabs(self, index: int) -> None:
+        """直接点中间标签页时，同步左侧导航高亮。"""
+        name = {0: "工作台", 1: "命令集", 2: "协议解析"}.get(index)
+        if name:
+            self._check_nav(name)
+
+    def _build_nav(self) -> QWidget:
+        """左侧：导航项 + 设备卡片 + 原有全部配置控件（保证引用不变）。"""
+        pane = QWidget()
+        pane.setObjectName("navpane")
+        lay = QVBoxLayout(pane)
+        lay.setContentsMargins(8, 10, 8, 8)
+        lay.setSpacing(4)
+
+        # 分组标题可点：折叠 / 展开下方导航模块
+        self.nav_title = QPushButton("▾ 工作空间", objectName="navtitle")
+        self.nav_title.setToolTip("点击折叠 / 展开导航模块")
+        self.nav_title.clicked.connect(self._toggle_nav_modules)
+        lay.addWidget(self.nav_title)
+
+        self.nav_items_host = QWidget()
+        self.nav_items_lay = QVBoxLayout(self.nav_items_host)
+        self.nav_items_lay.setContentsMargins(0, 0, 0, 0)
+        self.nav_items_lay.setSpacing(4)
+        lay.addWidget(self.nav_items_host)
+
+        self.nav_buttons = {}
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        nav_defs = [
+            ("工作台", 0), ("协议解析", 2), ("命令集", 1),
+            ("设备配置", -1), ("AI 助手", -2), ("审计日志", -3),
+        ]
+        def on_nav(target, name, checked=False):
+            if target == -2:
+                # AI 助手项：点一次展开面板，再点一次收起
+                if self.ai_panel.isVisible():
+                    self._collapse_ai_panel()
+                else:
+                    self.btn_ai_top.setChecked(True)
+                    self.btn_ai_toggle.setChecked(True)
+                    self._toggle_ai_panel(True)
+                return
+            self._check_nav(name)
+            if target == -3:
+                self._status("审计日志：所有命令调用已记录到 logs/audit.log")
+            elif target == -1:
+                self._scroll_to_config()
+            else:
+                self.tabs.setCurrentIndex(target)
+        for i, (name, target) in enumerate(nav_defs):
+            btn = QPushButton(name)
+            btn.setObjectName("navitem")
+            btn.setProperty("class", "navitem")
+            btn.setCheckable(True)
+            btn.setChecked(i == 0)
+            self.nav_group.addButton(btn, i)
+            btn.clicked.connect(lambda checked=False, t=target, n=name: on_nav(t, n, checked))
+            # 用 setStyleSheet 复用 .navitem 外观（属性选择器）
+            btn.setStyleSheet("")
+            self.nav_items_lay.addWidget(btn)
+            self.nav_buttons[name] = btn
+
+        lay.addSpacing(6)
+        # 设备状态卡片
+        card = QFrame()
+        card.setObjectName("devcard")
+        card.setFrameShape(QFrame.Shape.NoFrame)
+        cv = QVBoxLayout(card)
+        cv.setContentsMargins(12, 10, 12, 10)
+        cv.setSpacing(3)
+        self.lb_dev_state = QLabel("设备状态 · 未连接")
+        self.lb_dev_ver = QLabel("协议 · 空闲断帧")
+        self.lb_dev_up = QLabel("帧数 · 0")
+        for w in (self.lb_dev_state, self.lb_dev_ver, self.lb_dev_up):
+            w.setStyleSheet(f"color:{_THEME_VARS[self.theme]['txt2']};font-size:11px;")
+            cv.addWidget(w)
+        lay.addWidget(card)
+
+        # 会话 / 配置固定在滚动区上方，首次运行即可见（含保存/套用/删除）
+        lay.addWidget(self._build_session_box())
+
+        # 其余配置组（连接/脚本/统计）放进滚动区
+        self.nav_cfg_scroll = QScrollArea()
+        self.nav_cfg_scroll.setWidgetResizable(True)
+        self.nav_cfg_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        # 竖向滚动即可；小窗口再叠横向滚动条会把「会话 / 配置」挤得更窄
+        self.nav_cfg_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.nav_cfg_scroll.setWidget(self._build_left())
+        lay.addWidget(self.nav_cfg_scroll, 1)
+        return pane
+
+    def _scroll_to_config(self) -> None:
+        self.nav_cfg_scroll.verticalScrollBar().setValue(0)
+        self._status("设备配置：在下方区域设置连接参数")
+
     def _build_ui(self) -> None:
+        root = QWidget()
+        root_lay = QVBoxLayout(root)
+        root_lay.setContentsMargins(0, 0, 0, 0)
+        root_lay.setSpacing(0)
+        root_lay.addWidget(self._build_topbar())
+
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self._build_left())
-        splitter.addWidget(self._build_center())
+        splitter.addWidget(self._build_nav())       # 左：图标导航 + 设备卡片 + 配置
+        splitter.addWidget(self._build_center())    # 中：tab / 表格 / 详情 / 发送
         self.ai_panel = self._build_right()
         splitter.addWidget(self.ai_panel)
-        splitter.setSizes([330, 1000, 450])
+        splitter.setSizes([300, 1000, 0])
+        # 左栏宽度固定，窗口拉伸时只把增量给中间工作区
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
         self.splitter = splitter
-        self.setCentralWidget(splitter)
+        root_lay.addWidget(splitter, 1)
+        self.setCentralWidget(root)
+        self.tabs.currentChanged.connect(self._sync_nav_from_tabs)
 
         self.ai_panel.setVisible(False)
+        # btn_ai_toggle 保留作为状态载体（测试/Ctrl+I 依赖），可见交互走顶栏按钮
         self.btn_ai_toggle = QPushButton("AI 控制 ▸")
         self.btn_ai_toggle.setCheckable(True)
         self.btn_ai_toggle.setToolTip("展开 / 收起 AI 控制面板（Ctrl+I）")
-        self.btn_ai_toggle.setStyleSheet("QPushButton{padding:2px 8px;}")
         self.btn_ai_toggle.clicked.connect(self._toggle_ai_panel)
-        self.tabs.setCornerWidget(self.btn_ai_toggle, Qt.Corner.TopRightCorner)
+        self.btn_ai_toggle.setVisible(False)
         shortcut = QShortcut(QKeySequence("Ctrl+I"), self)
-        shortcut.activated.connect(self.btn_ai_toggle.toggle)
+        shortcut.activated.connect(self._toggle_ai_shortcut)
+
+        # 收起后右边缘的竖向拉手（与 UI 效果图一致：sparkle 图标 + 竖排文字 + 渐变 + 阴影）
+        sparkle_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+            'stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+            '<path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8z"/>'
+            '<path d="M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/>'
+            '</svg>'
+        )
+        sparkle_pm = QPixmap(14, 14)
+        sparkle_pm.fill(Qt.GlobalColor.transparent)
+        _sp = QPainter(sparkle_pm)
+        QSvgRenderer(QByteArray(sparkle_svg.encode())).render(_sp)
+        _sp.end()
+
+        self.ai_handle = QToolButton(self)
+        self.ai_handle.setObjectName("ai_handle")
+        self.ai_handle.setFixedSize(28, 104)
+        self.ai_handle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
+        self.ai_handle.setIcon(QIcon(sparkle_pm))
+        self.ai_handle.setIconSize(QSize(14, 14))
+        self.ai_handle.setText("AI\n面\n板")
+        self.ai_handle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ai_handle.setToolTip("展开 AI 控制面板（Ctrl+I）")
+        self.ai_handle.setStyleSheet("""
+            QToolButton#ai_handle {
+                color:#fff; font-size:11px; font-weight:600;
+                background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
+                    stop:0 #9a7bff, stop:1 #4d8dff);
+                border:none;
+                border-top-left-radius:10px; border-bottom-left-radius:10px;
+                border-top-right-radius:0; border-bottom-right-radius:0;
+                padding:9px 2px;
+            }
+            QToolButton#ai_handle:hover {
+                background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
+                    stop:0 #b39dff, stop:1 #6aa0ff);
+            }
+        """)
+        shadow = QGraphicsDropShadowEffect(self.ai_handle)
+        shadow.setBlurRadius(16)
+        shadow.setColor(QColor(77, 141, 255, 80))
+        shadow.setOffset(-4, 0)
+        self.ai_handle.setGraphicsEffect(shadow)
+        self.ai_handle.clicked.connect(self._on_ai_handle_clicked)
+        QTimer.singleShot(0, self._place_ai_handle)
 
         self.setStatusBar(QStatusBar())
-        self._status("就绪（AI 面板已收起，Ctrl+I 展开）")
+        self._status("就绪（AI 面板已收起，Ctrl+I 展开，或点右侧 AI 拉手）")
+
+    def _left_min_width(self) -> int:
+        """左栏最小可用宽度：够放配置表单，又不出现横向滚动条。"""
+        nav = self.splitter.widget(0)
+        left = nav.minimumSizeHint().width() if nav is not None else 360
+        form = getattr(self, "nav_cfg_scroll", None)
+        if form is not None and form.widget() is not None:
+            # 表单最小宽 + 左右边距 + 竖向滚动条，避免横向滚动或裁掉按钮
+            left = max(left, form.widget().minimumSizeHint().width() + 28)
+        return min(left, 420)
+
+    def _apply_default_splitter_sizes(self) -> None:
+        """左栏默认就收到最小可用宽度，把空间让给中间工作区。"""
+        if not hasattr(self, "splitter"):
+            return
+        left = self._left_min_width()
+        # show() 前 splitter.width() 还是 0，用窗口宽度作基准，显示后比例会自动铺满
+        total = max(self.width(), self.splitter.width(), left + 240)
+        self.splitter.setSizes([left, total - left, 0])
 
     def _toggle_ai_panel(self, checked: bool) -> None:
+        # 导航高亮跟随面板：展开高亮 AI 助手，收起回到之前的导航项
+        if hasattr(self, "nav_buttons"):
+            if checked:
+                self._check_nav("AI 助手")
+            else:
+                self._check_nav(getattr(self, "_last_nav", "工作台"))
         self.ai_panel.setVisible(checked)
+        # 拉手在收起态是展开入口，展开态变成收起入口（贴面板左边缘）
+        self.ai_handle.setVisible(True)
+        self.ai_handle.setToolTip("收起 AI 面板（Ctrl+I）" if checked
+                                  else "展开 AI 面板（Ctrl+I）")
         self.btn_ai_toggle.setText("AI 控制 ◂" if checked else "AI 控制 ▸")
+        if hasattr(self, "btn_ai_top"):
+            self.btn_ai_top.blockSignals(True)
+            self.btn_ai_top.setChecked(checked)
+            self.btn_ai_top.setText("AI 控制 ◂" if checked else "AI 控制 ▸")
+            self.btn_ai_top.blockSignals(False)
         if checked:
             total = max(self.splitter.width(), 900)
-            left, right = 330, 440
+            left, right = self._left_min_width(), 440
             self.splitter.setSizes([left, max(200, total - left - right), right])
             self.ed_ai.setFocus()
+        # setSizes 会改变 splitter 几何，定位必须在其后；下一帧再钉一次防布局回弹
+        self._place_ai_handle()
+        QTimer.singleShot(0, self._place_ai_handle)
 
-    def _build_left(self) -> QWidget:
-        box = QWidget()
-        lay = QVBoxLayout(box)
-        lay.setContentsMargins(8, 8, 8, 8)
+    def _collapse_ai_panel(self) -> None:
+        """面板内 × / 展开态边缘拉手：统一收起入口。"""
+        self.btn_ai_toggle.setChecked(False)
+        self._toggle_ai_panel(False)
 
+    def _toggle_ai_shortcut(self) -> None:
+        """Ctrl+I：toggle() 不发 clicked，必须显式同步按钮与面板。"""
+        self.btn_ai_toggle.setChecked(not self.btn_ai_toggle.isChecked())
+        self._toggle_ai_panel(self.btn_ai_toggle.isChecked())
+
+    def _on_ai_handle_clicked(self) -> None:
+        # 收起态点击 → 展开；展开态点击 → 收起
+        if self.ai_panel.isVisible():
+            self._collapse_ai_panel()
+        else:
+            self.btn_ai_toggle.setChecked(True)
+            self._toggle_ai_panel(True)
+
+    def _place_ai_handle(self) -> None:
+        """拉手贴边，但按实际控件位置避让底部按钮，缩放屏上也不压住「清缓冲」。"""
+        cw = self.centralWidget()
+        if cw is None:
+            return
+        w, h = self.ai_handle.width(), self.ai_handle.height()
+        parent = self.ai_handle.parentWidget()
+
+        if self.ai_panel.isVisible():
+            # ai_panel 的 geometry 相对 splitter，必须映射到拉手的父坐标系
+            origin = self.ai_panel.mapTo(parent, QPoint(0, 0))
+            g = self.ai_panel.geometry()
+            x = origin.x() - w + 1
+        else:
+            g = cw.geometry()
+            origin = cw.mapTo(parent, QPoint(0, 0))
+            x = origin.x() + g.width() - w + 1
+
+        # 优先停在面板上部 22%；若会压到帧操作行 / 发送区，就上移到它们上方
+        safe_bottom = origin.y() + g.height()
+        for anchor in (getattr(self, "cb_buffer", None), getattr(self, "sendbar", None)):
+            if anchor is not None:
+                safe_bottom = min(safe_bottom, anchor.mapTo(parent, QPoint(0, 0)).y() - 8)
+        y = origin.y() + max(8, int(g.height() * 0.22))
+        y = min(y, safe_bottom - h)
+        y = max(origin.y() + 8, y)
+        self.ai_handle.move(x, y)
+        self.ai_handle.raise_()
+
+    def _default_size(self) -> tuple[int, int]:
+        """目标默认尺寸：按 2560×1600 下 1642×1417 的比例随当前屏幕缩放。"""
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.geometry()
+            return (int(geo.width() * 1642 / 2560),
+                    int(geo.height() * 1417 / 1600))
+        return (1642, 1417)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # Qt 在 show() 时会先把窗口 clamp 到 minimumSize（布局最小约束），
+        # 必须在 super() 之后再 resize 回目标尺寸，否则窗口只有 960×645。
+        if not getattr(self, "_left_width_applied", False):
+            self._left_width_applied = True
+            self.resize(*self._default_size())   # 恢复比例尺寸，防止被布局压到最小
+            self._apply_default_splitter_sizes()
+            self._center_on_screen()
+
+    def _center_on_screen(self) -> None:
+        """首次显示时把窗口放到当前显示器可用区域正中，不干扰后续手动拖动。"""
+        screen = self.screen()
+        if screen is None:
+            return
+        frame = self.frameGeometry()
+        frame.moveCenter(screen.availableGeometry().center())
+        self.move(frame.topLeft())
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_ai_handle()
+
+    def _build_session_box(self) -> QGroupBox:
+        """会话 / 配置组：固定在左侧滚动区上方，首次运行就能看到。"""
         g_sess = QGroupBox("会话 / 配置")
         f0 = QFormLayout(g_sess)
         self.cb_session = QComboBox()
@@ -390,10 +866,22 @@ class MainWindow(QMainWindow):
         btn_save_p.clicked.connect(self._save_profile)
         btn_apply_p = QPushButton("套用")
         btn_apply_p.clicked.connect(self._apply_profile)
+        self.btn_del_p = QPushButton("删除")
+        self.btn_del_p.setToolTip("删除选中的配置（需确认，不可撤销）")
+        self.btn_del_p.clicked.connect(self._delete_profile)
         row_p.addWidget(btn_save_p)
         row_p.addWidget(btn_apply_p)
+        row_p.addWidget(self.btn_del_p)
         f0.addRow("配置", row_p)
-        lay.addWidget(g_sess)
+        # 固定高度：窗口变矮时优先压缩下方滚动区，不能把「配置」整行挤没
+        g_sess.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        g_sess.setMinimumHeight(g_sess.sizeHint().height())
+        return g_sess
+
+    def _build_left(self) -> QWidget:
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(8, 8, 8, 8)
 
         g_link = QGroupBox("连接")
         f = QFormLayout(g_link)
@@ -474,37 +962,7 @@ class MainWindow(QMainWindow):
         f.addRow(row)
         lay.addWidget(g_link)
 
-        g_tx = QGroupBox("单帧发送")
-        v = QVBoxLayout(g_tx)
-        self.ed_send = HistoryLineEdit()
-        self.ed_send.setPlaceholderText("01 04 00 00 00 08    （↑↓ 翻历史）")
-        self.ed_send.setFont(QFont("Consolas", 10))
-        self.ed_send.returnPressed.connect(self._send)
-        self.chk_hex = QCheckBox("十六进制发送")
-        self.chk_hex.setChecked(True)
-        h = QHBoxLayout()
-        self.btn_send = QPushButton("发送")
-        self.btn_send.clicked.connect(self._send)
-        btn_crc = QPushButton("校验")
-        btn_crc.setToolTip("CRC16 / CRC8 / LRC 计算器，算完可插入发送框")
-        btn_crc.clicked.connect(self._open_checksum)
-        h.addWidget(self.chk_hex)
-        h.addWidget(self.btn_send)
-        h.addWidget(btn_crc)
-        h2 = QHBoxLayout()
-        self.sp_interval = QSpinBox()
-        self.sp_interval.setRange(10, 600000)
-        self.sp_interval.setValue(1000)
-        self.sp_interval.setSuffix(" ms")
-        self.btn_timer = QPushButton("定时")
-        self.btn_timer.setCheckable(True)
-        self.btn_timer.toggled.connect(self._toggle_timer)
-        h2.addWidget(self.sp_interval)
-        h2.addWidget(self.btn_timer)
-        v.addWidget(self.ed_send)
-        v.addLayout(h)
-        v.addLayout(h2)
-        lay.addWidget(g_tx)
+        # 单帧发送区已移到中间工作区底部（见 _build_sendbar），此处仅保留脚本与统计
 
         g_script = QGroupBox("解析脚本")
         sv = QVBoxLayout(g_script)
@@ -535,10 +993,119 @@ class MainWindow(QMainWindow):
         return box
 
     def _build_center(self) -> QWidget:
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_rx_page(), "接收")
+        self.tabs.addTab(self._build_rx_page(), "实时终端")
         self.tabs.addTab(self._build_macro_page(), "扩展命令")
-        return self.tabs
+        self.tabs.addTab(self._build_rx_page_placeholder(), "协议解析")
+        lay.addWidget(self.tabs, 1)
+
+        # 帧详情面板（对齐效果图 detail）
+        lay.addWidget(self._build_detail())
+        # 发送区
+        lay.addWidget(self._build_sendbar())
+        return box
+
+    def _build_rx_page_placeholder(self) -> QWidget:
+        """协议解析页：复用接收区控件不可行（单实例），放说明与入口。"""
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        tip = QLabel("协议解析在「实时终端」页的解析结果列完成。\n"
+                     "这里可用脚本 + 规则断帧解析协议；点左侧「设备配置 → 断帧 规则…」配置协议结构。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#8aa;padding:24px;font-size:13px;")
+        lay.addWidget(tip)
+        lay.addStretch(1)
+        return page
+
+    def _build_detail(self) -> QWidget:
+        """帧详情面板：hexdump + 字段，选中帧时更新。"""
+        pane = QWidget()
+        pane.setObjectName("detailpane")
+        pane.setFixedHeight(96)
+        lay = QHBoxLayout(pane)
+        lay.setContentsMargins(12, 8, 12, 8)
+
+        self.lb_hexdump = QLabel("0000: —  （点击上方任意帧查看字节与字段）")
+        self.lb_hexdump.setWordWrap(True)
+        self.lb_hexdump.setStyleSheet("color:#7a8aa8;font-size:12px;")
+        lay.addWidget(self.lb_hexdump, 1)
+
+        fields = QFrame()
+        fields.setObjectName("devcard")
+        fv = QHBoxLayout(fields)
+        fv.setContentsMargins(10, 6, 10, 6)
+        self.lb_field_info = QLabel("字段解析：—")
+        self.lb_field_info.setWordWrap(True)
+        self.lb_field_info.setMinimumWidth(300)
+        self.lb_field_info.setStyleSheet("color:#7a8aa8;font-size:12px;")
+        fv.addWidget(self.lb_field_info)
+        lay.addWidget(fields, 1)
+        return pane
+
+    def _build_sendbar(self) -> QWidget:
+        """发送区：输入框 + 发送按钮 + 常用指令（对齐效果图 send）。"""
+        bar = QWidget()
+        bar.setObjectName("detailpane")
+        self.sendbar = bar          # 供 AI 拉手定位时避让，不参与任何命令逻辑
+        lay = QVBoxLayout(bar)
+        lay.setContentsMargins(10, 8, 10, 8)
+        lay.setSpacing(6)
+
+        row = QHBoxLayout()
+        self.ed_send = HistoryLineEdit()
+        self.ed_send.setPlaceholderText("请输入发送内容…（HEX / ASCII，↑↓ 翻历史）")
+        self.ed_send.setFont(QFont("Consolas", 11))
+        self.ed_send.returnPressed.connect(self._send)
+        row.addWidget(self.ed_send, 1)
+        self.cb_send_codec = QComboBox()
+        self.cb_send_codec.addItems(["HEX", "ASCII"])
+        self.cb_send_codec.currentIndexChanged.connect(
+            lambda i: self.chk_hex.setChecked(i == 0))
+        row.addWidget(self.cb_send_codec)
+        self.btn_send = QPushButton("➤ 发送")
+        self.btn_send.setObjectName("btn_send")
+        self.btn_send.clicked.connect(self._send)
+        row.addWidget(self.btn_send)
+        lay.addLayout(row)
+
+        # chk_hex / sp_interval / btn_timer / btn_crc 保留，供既有方法引用
+        aux = QHBoxLayout()
+        self.chk_hex = QCheckBox("十六进制发送")
+        self.chk_hex.setChecked(True)
+        self.chk_hex.toggled.connect(
+            lambda c: self.cb_send_codec.setCurrentIndex(0 if c else 1))
+        btn_crc = QPushButton("校验")
+        btn_crc.setToolTip("CRC16 / CRC8 / LRC 计算器，算完可插入发送框")
+        btn_crc.clicked.connect(self._open_checksum)
+        self.sp_interval = QSpinBox()
+        self.sp_interval.setRange(10, 600000)
+        self.sp_interval.setValue(1000)
+        self.sp_interval.setSuffix(" ms")
+        self.btn_timer = QPushButton("定时")
+        self.btn_timer.setCheckable(True)
+        self.btn_timer.toggled.connect(self._toggle_timer)
+        aux.addWidget(self.chk_hex)
+        aux.addWidget(btn_crc)
+        aux.addStretch(1)
+        aux.addWidget(QLabel("间隔"))
+        aux.addWidget(self.sp_interval)
+        aux.addWidget(self.btn_timer)
+        lay.addLayout(aux)
+
+        quick = QHBoxLayout()
+        quick.addWidget(QLabel("常用指令"))
+        for cmd in ("读取状态", "读寄存器", "写寄存器", "设备信息", "重启设备", "校准参数"):
+            chip = QPushButton(cmd)
+            chip.setStyleSheet("border-radius:14px;padding:3px 12px;font-size:11px;")
+            quick.addWidget(chip)
+        quick.addStretch(1)
+        lay.addLayout(quick)
+        return bar
 
     def _build_rx_page(self) -> QWidget:
         page = QWidget()
@@ -607,7 +1174,6 @@ class MainWindow(QMainWindow):
         self.txt_rx.setReadOnly(True)
         self.txt_rx.setFont(QFont("Consolas", 10))
         self.txt_rx.document().setMaximumBlockCount(5000)
-        self.txt_rx.setStyleSheet("QTextEdit{background:#fcfcfd;border:1px solid #e3e3e3;}")
         lay.addWidget(self.txt_rx, 1)
 
         bar2 = QHBoxLayout()
@@ -712,18 +1278,56 @@ class MainWindow(QMainWindow):
 
     def _build_right(self) -> QWidget:
         box = QWidget()
+        box.setObjectName("aipane")
         lay = QVBoxLayout(box)
-        lay.setContentsMargins(4, 8, 8, 8)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        # 头部：sparkle + AI 助手 + 在线徽章（对齐效果图 ai-head）
+        head = QWidget()
+        head.setFixedHeight(46)
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(14, 0, 12, 0)
+        hl.setSpacing(9)
+        spark = QLabel("✦")
+        spark.setFixedSize(26, 26)
+        spark.setStyleSheet(
+            "color:#fff;background:qlineargradient(x1:0,y1:0,x2:1,y2:1,"
+            "stop:0 #9a7bff,stop:1 #4d8dff);border-radius:7px;"
+            "font-size:14px;qproperty-alignment:AlignCenter;")
+        hl.addWidget(spark)
+        title = QLabel("AI 助手")
+        title.setStyleSheet("font-weight:600;font-size:13px;")
+        hl.addWidget(title)
+        online = QLabel("● 在线")
+        online.setStyleSheet("color:%s;font-size:11px;" % _THEME_VARS[self.theme]['green'])
+        hl.addWidget(online)
+        hl.addStretch(1)
+        # 收起按钮：面板展开后最直接的可点入口
+        self.btn_ai_close = QToolButton()
+        self.btn_ai_close.setText("×")
+        self.btn_ai_close.setToolTip("收起 AI 面板（Ctrl+I）")
+        self.btn_ai_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ai_close.setStyleSheet(
+            "QToolButton{background:transparent;border:0;color:%s;font-size:19px;"
+            "padding:0 4px;border-radius:6px;}"
+            "QToolButton:hover{background:%s;color:%s;}"
+            % (_THEME_VARS[self.theme]['txt3'], _THEME_VARS[self.theme]['panel2'],
+               _THEME_VARS[self.theme]['txt']))
+        self.btn_ai_close.clicked.connect(self._collapse_ai_panel)
+        hl.addWidget(self.btn_ai_close)
+        lay.addWidget(head)
+
+        # 模型行：模型名 + 设置 + 清空
         top = QHBoxLayout()
-        top.addWidget(QLabel("AI 控制"))
-        top.addStretch(1)
+        top.setContentsMargins(12, 6, 12, 6)
         self.lb_model = QLabel(self._model_label())
-        self.lb_model.setStyleSheet("color:#666;font-size:11px")
+        self.lb_model.setStyleSheet("color:%s;font-size:11px;" % _THEME_VARS[self.theme]['txt3'])
         btn_cfg = QPushButton("设置")
         btn_cfg.clicked.connect(self._open_settings)
         btn_reset = QPushButton("清空对话")
         btn_reset.clicked.connect(self._reset_chat)
-        top.addWidget(self.lb_model)
+        top.addWidget(self.lb_model, 1)
         top.addWidget(btn_cfg)
         top.addWidget(btn_reset)
         lay.addLayout(top)
@@ -733,10 +1337,12 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.txt_ai, 1)
 
         row = QHBoxLayout()
+        row.setContentsMargins(12, 8, 12, 10)
         self.ed_ai = QLineEdit()
-        self.ed_ai.setPlaceholderText("例如：编码改成 gbk，抓两秒看设备发什么")
+        self.ed_ai.setPlaceholderText("输入你的问题…")
         self.ed_ai.returnPressed.connect(self._ask_ai)
-        self.btn_ai = QPushButton("发送")
+        self.btn_ai = QPushButton("➤")
+        self.btn_ai.setToolTip("发送问题")
         self.btn_ai.clicked.connect(self._ask_ai)
         row.addWidget(self.ed_ai, 1)
         row.addWidget(self.btn_ai)
@@ -831,13 +1437,14 @@ class MainWindow(QMainWindow):
         prefix = ('<span style="color:#a8a8a8;font-family:Consolas,monospace;'
                   'font-size:11px;">[%s] %s%s</span>&nbsp;' % (seq, ts, src))
 
+        v = _THEME_VARS[self.theme]
         body = event.get("html")
         if not body:
             body = ('<span style="font-family:Consolas,monospace;font-size:12px;'
-                    'color:#555;">%s</span>' % html_escape(event.get("text", "")))
+                    'color:%s;">%s</span>' % (v['txt2'], html_escape(event.get("text", ""))))
         if frame.get("note"):
-            body += ('<span style="color:#b00020;font-size:11px;margin-left:6px;">'
-                     '[%s]</span>' % html_escape(frame["note"]))
+            body += ('<span style="color:%s;font-size:11px;margin-left:6px;">'
+                     '[%s]</span>' % (v['red'], html_escape(frame["note"])))
 
         fields = frame.get("fields") or {}
         modbus = fields.get("_modbus") if isinstance(fields, dict) else None
@@ -847,12 +1454,12 @@ class MainWindow(QMainWindow):
                 name = row.get("name") or "?"
                 addr = row.get("addr", 0) + 40001
                 cells.append("%s %s=%s" % (addr, name, row.get("value")))
-            body += ('<br><span style="color:#7a7a7a;font-size:11px;">寄存器：%s</span>'
-                     % " · ".join(cells))
+            body += ('<br><span style="color:%s;font-size:11px;">寄存器：%s</span>'
+                     % (v['txt3'], " · ".join(cells)))
 
         keyword = self.ed_filter.text().strip()
         if keyword and self.chk_highlight.isChecked():
-            body = '<span style="background:#fffbe6;">%s</span>' % body
+            body = '<span style="background:%s;">%s</span>' % (v['pill'], body)
         return prefix + body
 
     def _append_rx(self, event: dict) -> None:
@@ -866,6 +1473,29 @@ class MainWindow(QMainWindow):
         cursor.insertHtml(html)
         self.txt_rx.setTextCursor(cursor)
         self.txt_rx.ensureCursorVisible()
+        self._update_detail(event)
+
+    def _update_detail(self, event: dict) -> None:
+        """把最新帧填入帧详情面板（hexdump + 字段）。"""
+        if not hasattr(self, "lb_hexdump"):
+            return
+        frame = event["frame"]
+        raw_hex = frame.get("hex", "")
+        parts = raw_hex.split()
+        lines = []
+        for off in range(0, len(parts), 16):
+            chunk = parts[off:off + 16]
+            asc = "".join(chr(int(b, 16)) if 32 <= int(b, 16) < 127 else "."
+                          for b in chunk if len(b) == 2)
+            lines.append("%04d: %-47s  %s" % (off, " ".join(chunk), asc))
+        self.lb_hexdump.setText("\n".join(lines[:6]) or "0000: —")
+        fields = frame.get("fields") or {}
+        if isinstance(fields, dict):
+            fields = {k: val for k, val in fields.items()
+                      if not k.startswith("_") and k != "slot"}
+        desc = "  ·  ".join("%s=%s" % (k, v) for k, v in list(fields.items())[:8])
+        info = "字段解析：%s" % (desc or event.get("text", "")[:80] or "—")
+        self.lb_field_info.setText(info)
 
     def _rerender_rx(self) -> None:
         self.txt_rx.clear()
@@ -1005,6 +1635,15 @@ class MainWindow(QMainWindow):
         active = st["active"] or "未激活"
         extra = f"  错误 {st['errors']}" if st["errors"] else ""
         self.lb_script.setText(f"当前：{active}  已解析 {st['frames_parsed']} 帧{extra}")
+        # 顶栏连接徽章 + 左侧设备卡片
+        if hasattr(self, "lb_target"):
+            badge = f"● {link}" if link != "未连接" else "○ 未连接"
+            self.lb_target.setText(badge)
+        if hasattr(self, "lb_dev_state"):
+            self.lb_dev_state.setText(f"设备状态 · {link}")
+            self.lb_dev_ver.setText(f"协议 · {self.app.session.codec} / "
+                                    f"{'规则断帧' if self.app.bus.call('framing.get', {}, source='ui')['result'].get('mode') == 'rules' else '空闲断帧'}")
+            self.lb_dev_up.setText(f"帧数 · {stats['total_frames']}   缓冲 {used}/{cap}")
 
     # ---------------- 刷新 ----------------
     def _refresh_all(self) -> None:
@@ -1029,7 +1668,7 @@ class MainWindow(QMainWindow):
             names = [x.get("name", "?") for x in r.get("rules", [])]
             self.lb_framing.setText(f"规则×{n}")
             self.lb_framing.setToolTip("当前：规则模式（按协议结构切帧）\n" + "\n".join(names))
-            self.lb_framing.setStyleSheet("color:#1a7f37;font-weight:600;")
+            self.lb_framing.setStyleSheet("color:%s;font-weight:600;" % _THEME_VARS[self.theme]['green'])
         else:
             self.lb_framing.setText("空闲")
             self.lb_framing.setToolTip("当前：空闲断帧（按间隔切帧）")
@@ -1339,6 +1978,29 @@ class MainWindow(QMainWindow):
         self._refresh_sessions()
         self._sync_link_ui()
         self._status(f"已套用配置 {name}")
+
+    def _delete_profile(self) -> None:
+        """删除选中配置：先确认，再走 dangerous 命令。"""
+        name = self.cb_profile.currentData()
+        if not name:
+            self._status("还没有配置，先点「保存」")
+            return
+        reply = QMessageBox.question(
+            self, "删除配置",
+            f"确定删除配置「{name}」吗？\n此操作不可撤销。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            self._status("已取消删除")
+            return
+        out = self.app.bus.call("profile.delete", {"name": name},
+                                source="ui", allow_dangerous=True)
+        if not out["ok"]:
+            self._status(out["error"])
+            return
+        self._refresh_profiles()
+        self._status(f"已删除配置 {name}")
 
     # ---------------- 扩展命令 ----------------
     def _refresh_macro_sets(self) -> None:

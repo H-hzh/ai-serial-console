@@ -519,6 +519,10 @@ def main() -> int:
 
     qt = QApplication(sys.argv)
     qt.setApplicationName("SerialDebugAI")
+    # 显式设置默认字体：Qt 默认字体的 pointSize 是 -1，部分控件在渲染时会触发
+    # "QFont::setPointSize: Point size <= 0 (-1)" 警告；给个正数字号即可消除
+    from PySide6.QtGui import QFont
+    qt.setFont(QFont("Microsoft YaHei", 9))
     window = MainWindow(app)
     window.show()
     return qt.exec()
