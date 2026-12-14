@@ -516,6 +516,8 @@ tests/check_import_atomic.py  配置导入事务：原子写 + 失败回滚 + �
 tests/check_modbus_direction.py  Modbus 方向参数 + CRC 碰撞消歧 + 随机噪声模糊 + 碰撞诊断计数（21 项）
 tests/check_modbus_bound.py  Modbus 半包缓冲有界：噪声裁剪 + 半包超时 + 统计 + 噪声中合法帧（10 项）
 tests/check_security_bind.py  RPC 短读防护（提前断开不执行命令）+ 非回环强制 token + 显式逃生开关（7 项）
+tests/stress_modbus.py  Modbus 规模压力：随机帧 + CRC 碰撞 1 万组（FULL=10 万）+ 持续噪声缓冲有界。单独跑，不进默认 check_*
+tests/stress_proto.py  TCP 粘包/半包 1 万组 + Query 并发 1000 + RPC 非法 1000 + 导入回滚 100（FULL 各 3 倍）。单独跑
 tests/demo_agent_control.py  外部 Agent 控制全流程演示（可当接入模板）
 runsd.py              入口：GUI / --cli / --serve / --selftest
 scripts/receive/      解析脚本目录
@@ -544,6 +546,12 @@ python tests/check_modbus_direction.py # Modbus 方向参数与 CRC 碰撞 21 �
 python tests/check_modbus_bound.py    # Modbus 半包缓冲有界 / 超时 / 统计 10 项
 python tests/check_security_bind.py   # RPC 短读防护 / 非回环强制 token 7 项
 python tools/gen_docs.py --check  # 文档与命令表一致
+
+# 规模压力（耗时较长，按需单独跑，不进上面的默认清单）
+python tests/stress_modbus.py           # Modbus 随机帧/碰撞 1 万组，约 2s
+python tests/stress_proto.py            # TCP 1 万 + Query/RPC 1000 + 回滚 100，约 6s
+STRESS_FULL=1 python tests/stress_modbus.py  # 10 万组，约 6s
+STRESS_FULL=1 python tests/stress_proto.py   # 各 3 倍规模，约 17s
 ```
 
 改了命令表就重跑 `python tools/gen_docs.py` 重新生成命令参考，否则 `--check` 会失败。

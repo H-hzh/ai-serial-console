@@ -365,6 +365,8 @@ def render_html(fields: dict) -> str:   # 可选：富文本，只给界面接�
 | `tests/check_modbus_direction.py` | Modbus 方向参数 + CRC 碰撞消歧 + 连续多帧 + 随机噪声模糊 + 碰撞诊断计数（21 项） |
 | `tests/check_modbus_bound.py` | Modbus 半包缓冲有界：持续噪声裁剪 + 半包超时丢弃 + 丢弃统计 + 噪声中合法帧仍切出（10 项） |
 | `tests/check_security_bind.py` | RPC 短读防护（提前断开不执行命令）+ 非回环强制 token + 显式逃生开关 + 回环兼容（7 项） |
+| `tests/stress_modbus.py` | 规模压力（单独跑）：Modbus 随机帧 + CRC 碰撞 1 万组（`STRESS_FULL=1` 为 10 万）+ 持续噪声缓冲有界 |
+| `tests/stress_proto.py` | 规模压力（单独跑）：TCP 粘包/半包 1 万组 + 并发 Query/RPC 各 1000 + 导入回滚 100（`STRESS_FULL=1` 各 3 倍） |
 | `tests/demo_agent_control.py` | 外部 Agent 经 HTTP 走完"观察 → 写脚本 → 回放 → 激活 → 读字段"全流程 |
 | `tools/gen_docs.py --check` | 文档与命令表一致 |
 
@@ -428,6 +430,8 @@ tests/check_import_atomic.py  配置导入原子化与回滚验证
 tests/check_modbus_direction.py  Modbus 方向参数与 CRC 碰撞验证
 tests/check_modbus_bound.py  Modbus 半包缓冲有界与超时验证
 tests/check_security_bind.py  RPC 短读防护与非回环强制鉴权验证
+tests/stress_modbus.py  Modbus 规模压力（随机帧/碰撞/持续噪声）
+tests/stress_proto.py   TCP 粘包半包 / 并发 Query / RPC / 导入回滚 规模压力
 tests/demo_agent_control.py  外部 Agent 控制全流程演示
 AGENTS.md          给 AI 会话的零上下文操作手册
 docs/COMMANDS.md   命令参考（自动生成）
