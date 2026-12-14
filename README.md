@@ -341,6 +341,13 @@ def render_html(fields: dict) -> str:   # 可选：富文本，只给界面接�
 用逐行计时在超时点中断脚本；连续超时 3 次会自动停用该脚本，防止 AI 写出的死循环卡死采集。
 创建/激活时 `while True` 无出口会给出静态警告。
 
+> **进程隔离进度（Phase 1 / 共 5 阶段）**：已新增 `core/script_protocol.py`、
+> `core/script_worker.py`、`core/script_process.py` 三层基础设施（JSONL IPC、子进程入口、
+> 代理与超时 kill），由 `tests/check_script_worker.py` 独立验证 30 项。
+> **尚未接入 `ScriptEngine`**：当前业务路径仍是线程内执行，激活/验证仍会在主进程
+> `exec()` 用户脚本。目标是后续阶段把 LOAD/PARSE/RENDER/RENDER_HTML/validate 全部迁到子进程，
+> 建立"主进程永不执行用户脚本"的边界；在此之前不要把现有保护当成安全沙箱。
+
 脚本文件改动会被自动热重载（界面模式 60ms、服务模式 100ms 查一次 mtime），所以 AI 用
 `script.update` 改完文件，即使不调用 `script.activate` 也会生效。
 
@@ -365,6 +372,7 @@ def render_html(fields: dict) -> str:   # 可选：富文本，只给界面接�
 | `tests/check_modbus_direction.py` | Modbus 方向参数 + CRC 碰撞消歧 + 连续多帧 + 随机噪声模糊 + 碰撞诊断计数（21 项） |
 | `tests/check_modbus_bound.py` | Modbus 半包缓冲有界：持续噪声裁剪 + 半包超时丢弃 + 丢弃统计 + 噪声中合法帧仍切出（10 项） |
 | `tests/check_security_bind.py` | RPC 短读防护（提前断开不执行命令）+ 非回环强制 token + 显式逃生开关 + 回环兼容（7 项） |
+| `tests/check_script_worker.py` | 进程隔离 Phase 1 基础设施：JSONL 边界 + 子进程执行 + 超时 kill + 崩溃/协议错 + 重建 + 无孤儿（30 项，未接入业务路径） |
 | `tests/stress_modbus.py` | 规模压力（单独跑）：Modbus 随机帧 + CRC 碰撞 1 万组（`STRESS_FULL=1` 为 10 万）+ 持续噪声缓冲有界 |
 | `tests/stress_proto.py` | 规模压力（单独跑）：TCP 粘包/半包 1 万组 + 并发 Query/RPC 各 1000 + 导入回滚 100（`STRESS_FULL=1` 各 3 倍） |
 | `tests/demo_agent_control.py` | 外部 Agent 经 HTTP 走完"观察 → 写脚本 → 回放 → 激活 → 读字段"全流程 |
@@ -430,6 +438,7 @@ tests/check_import_atomic.py  配置导入原子化与回滚验证
 tests/check_modbus_direction.py  Modbus 方向参数与 CRC 碰撞验证
 tests/check_modbus_bound.py  Modbus 半包缓冲有界与超时验证
 tests/check_security_bind.py  RPC 短读防护与非回环强制鉴权验证
+tests/check_script_worker.py  脚本 Worker 进程基础设施验证（Phase 1，未接入）
 tests/stress_modbus.py  Modbus 规模压力（随机帧/碰撞/持续噪声）
 tests/stress_proto.py   TCP 粘包半包 / 并发 Query / RPC / 导入回滚 规模压力
 tests/demo_agent_control.py  外部 Agent 控制全流程演示
