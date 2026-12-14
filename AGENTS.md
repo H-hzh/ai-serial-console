@@ -25,13 +25,19 @@ python runsd.py --serve        # 无界面常驻，给 Agent 用
 python tools/rpc.py health     # 确认活着，返回 69 条命令
 ```
 
-需要鉴权时（默认无 token、只绑 127.0.0.1，为兼容本机脚本）：
+安全默认值：**只绑 127.0.0.1、无 token（兼容本机脚本）、危险操作默认禁用**。
+需要 token 或放开危险命令时：
 
 ```bash
-python runsd.py --serve --rpc-token mysecret --rpc-no-danger
+python runsd.py --serve --rpc-token mysecret --rpc-allow-danger
 # 客户端从环境变量自动带 token：set SERIAL_RPC_TOKEN=mysecret（Windows）
-# 也可用 SERIAL_RPC_ALLOW_DANGEROUS=0 代替 --rpc-no-danger
+# SERIAL_RPC_ALLOW_DANGEROUS=1 等价于 --rpc-allow-danger；=0 强制禁用。
+# token 只接受 X-RPC-Token 头或 JSON 体 token 字段，禁止 ?token= URL 参数。
+# 连续 10 次错误 token 后该来源 5 分钟内返回 429。
 ```
+
+RPC 请求边界：1 MB 体、POST 必须带合法 Content-Length、JSON 必须是对象、
+10 秒读超时、最多 8 并发；超限分别返回 400/411/413/408/429。
 
 ---
 
@@ -136,6 +142,10 @@ rpc.py call port.open '{"port":"COM3","baud":115200,"gap_ms":15}'
 # 3) 观察（先看真实字节再动手写解析，绝不凭猜）
 rpc.py call query '{"data":"01 04 00 00 00 08","timeout_ms":400}'
 #    持续输出用：rpc.py call frames.capture '{"ms":2000,"contains":"EF EF"}'
+#    设备会在请求间隙主动上报时，给 query 加应答过滤器，避免把上报帧当应答：
+rpc.py call query '{"data":"01 04 00 00 00 08","response_matcher":{"contains":"01 04 10"}}'
+#    matcher 支持 hex/contains/prefix/dir/min_len/max_len/fields（可叠加）；
+#    未匹配的帧仍留在缓冲里，可用 frames.tail/capture 观察。
 
 # 4) 写脚本（代码字符串走 JSON，注意转义；大段脚本建议先写文件再读取）
 rpc.py call script.create '{"name":"dev_a","code":"def parse(raw):\n    ..."}'
@@ -349,6 +359,11 @@ rpc.py call framing.clear                                        # 恢复空闲(
 `fefe_ota`(FE FE+len) / `modbus_rtu`。也可传 `rules=[{mode,header,length,len_offset,len_size,...}]`
 自定义（`mode`: fixed/header/raw/modbus）。界面左侧「断帧 → 规则…」可图形化配置。
 
+Modbus 规则支持 `direction`：`master`（按请求长度切）/ `slave`（按响应长度切）/
+`auto`（默认，两方向候选 + CRC 消歧）。工业现场建议显式指定，避免 CRC 碰撞时
+短帧前缀被误切；auto 模式下会扫描帧起点跳过噪声，多个候选都通过 CRC 时优先
+像连续多帧的短帧，否则取更长候选。
+
 **帧结构探测**（接陌生设备，不知道帧头/长度字段时）：
 
 ```bash
@@ -490,8 +505,12 @@ tests/check_startup_layout.py  启动布局：show() 后默认尺寸按屏幕比
 tests/check_security_import.py  配置导入路径穿越（P0/RCE）：../、绝对路径拒绝 + 语法预校验 + 覆盖备份 + 导出防护（13 项）
 tests/check_modbus_framing.py  Modbus RTU 请求/响应双向分帧：CRC 消歧 + 读/写/异常 + 粘包半包噪声（18 项）
 tests/check_query_race.py  并发 query 事务锁：第二事务被挡 + 起点唯一 + 应答不串扰（8 项）
-tests/check_security_rpc.py  HTTP RPC：token 全端点鉴权 + 危险操作服务端授权 + 请求体上限 + 来源审计（15 项）
+tests/check_security_rpc.py  HTTP RPC：token 全端点鉴权 + 危险操作默认禁用 + 请求边界 + 限流（24 项）
 tests/check_framing_health.py  断帧超限可观测性：丢弃计数/事件 + drop/emit 策略 + stats（19 项）
+tests/check_query_matcher.py  query 应答过滤：主动上报消歧 + 多条件叠加 + 总线透传（20 项）
+tests/check_framing_threads.py  帧缓冲线程安全：4 生产/2 消费/1 统计并发不丢帧（6 项）
+tests/check_import_atomic.py  配置导入事务：原子写 + 失败回滚 + 大小/保留名边界（16 项）
+tests/check_modbus_direction.py  Modbus 方向参数 + CRC 碰撞消歧 + 随机噪声模糊（18 项）
 tests/demo_agent_control.py  外部 Agent 控制全流程演示（可当接入模板）
 runsd.py              入口：GUI / --cli / --serve / --selftest
 scripts/receive/      解析脚本目录
@@ -511,8 +530,12 @@ python tests/check_startup_layout.py  # 启动布局 / 默认尺寸 / 字体警�
 python tests/check_security_import.py  # 配置导入路径穿越（P0）13 项
 python tests/check_modbus_framing.py   # Modbus 双向分帧 18 项
 python tests/check_query_race.py       # 并发 query 事务锁 8 项
-python tests/check_security_rpc.py     # HTTP RPC 鉴权与危险授权 15 项
+python tests/check_security_rpc.py     # HTTP RPC 安全默认与请求边界 24 项
 python tests/check_framing_health.py   # 断帧超限可观测性 19 项
+python tests/check_query_matcher.py    # query 应答过滤器 + 总线透传 20 项
+python tests/check_framing_threads.py  # 帧缓冲并发线程安全 6 项
+python tests/check_import_atomic.py    # 配置导入原子化与回滚 16 项
+python tests/check_modbus_direction.py # Modbus 方向参数与 CRC 碰撞 18 项
 python tools/gen_docs.py --check  # 文档与命令表一致
 ```
 
@@ -525,6 +548,7 @@ rpc.py call port.list                                    # 有哪些串口
 rpc.py call port.open '{"port":"COM3","baud":115200}'    # 开串口
 rpc.py call link.connect '{"kind":"tcp-c","remote_ip":"192.168.111.10","remote_port":8989}'  # 开 TCP
 rpc.py call query '{"data":"01 04 00 00 00 08"}'         # 发+等+收（核心）
+rpc.py call query '{"data":"01 04 00 00 00 08","response_matcher":{"contains":"01 04 10"}}'  # 带应答过滤
 rpc.py call frames.tail '{"n":10}'                       # 最近 10 帧
 rpc.py call frames.capture '{"ms":2000}'                 # 抓 2 秒
 rpc.py call script.create '{"name":"x","code":"..."}'    # 新建解析脚本

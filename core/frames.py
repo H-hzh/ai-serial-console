@@ -105,6 +105,10 @@ class FramingPolicy:
 
     规则模式下 feed() 会立刻把凑齐的完整帧放进 _ready 队列；半包留在 _acc 等下一片；
     ready() 只看队列，不再依赖时间，所以设备不间断发送也能正确切分。
+
+    线程边界：feed / ready / pop / reset / stats / pending / set_rules 全部由 RLock
+    保护，采集线程喂数据、命令线程读统计可安全并发。on_drop 回调在同线程锁内触发，
+    回调里不要跨线程同步等待本对象的其它操作（RLock 只保证同一线程可重入）。
     """
 
     def __init__(self, gap_ms: int = 15, max_frame_bytes: int = 8192,
@@ -117,6 +121,7 @@ class FramingPolicy:
         # 超长帧策略：drop=历史行为（超限丢弃，兼容）；emit=超限数据作为一帧吐出不丢
         self.overflow_policy = "emit" if overflow_policy == "emit" else "drop"
         self.on_drop = on_drop          # 可选回调 on_drop(reason, nbytes)
+        self._lock = threading.RLock()   # feed / ready / pop / stats 共用同一把锁
         self._acc = bytearray()
         self._last_byte_ts = 0.0
         self._ready: deque[bytes] = deque()
@@ -138,14 +143,15 @@ class FramingPolicy:
 
     def stats(self) -> dict:
         """断帧健康度：待处理半包 + 累计丢弃/超限，供 UI 与命令层观测。"""
-        return {
-            "mode": self.mode,
-            "pending": len(self._acc) if self.rules else 0,
-            "dropped_bytes": self.dropped_bytes,
-            "dropped_chunks": self.dropped_chunks,
-            "overflows": self.overflows,
-            "overflow_policy": self.overflow_policy,
-        }
+        with self._lock:
+            return {
+                "mode": self.mode,
+                "pending": len(self._acc) if self.rules else 0,
+                "dropped_bytes": self.dropped_bytes,
+                "dropped_chunks": self.dropped_chunks,
+                "overflows": self.overflows,
+                "overflow_policy": self.overflow_policy,
+            }
 
     @property
     def mode(self) -> str:
@@ -153,23 +159,25 @@ class FramingPolicy:
 
     def set_rules(self, rules: list[FramingRule] | None) -> None:
         """运行时换规则（不打断已建立的连接）。"""
-        self.rules = list(rules or [])
-        self._acc.clear()
-        self._ready.clear()
+        with self._lock:
+            self.rules = list(rules or [])
+            self._acc.clear()
+            self._ready.clear()
 
     def feed(self, chunk: bytes) -> None:
         if not chunk:
             return
-        if self.rules:
-            self._acc.extend(chunk)
-            self._last_byte_ts = time.time()
-            self._extract()
-            self._bound()
-        else:
-            self._acc.extend(chunk)
-            self._last_byte_ts = time.time()
-            if len(self._acc) >= self.max_frame_bytes:
-                self._handle_overflow()
+        with self._lock:
+            if self.rules:
+                self._acc.extend(chunk)
+                self._last_byte_ts = time.time()
+                self._extract()
+                self._bound()
+            else:
+                self._acc.extend(chunk)
+                self._last_byte_ts = time.time()
+                if len(self._acc) >= self.max_frame_bytes:
+                    self._handle_overflow()
 
     def _handle_overflow(self) -> None:
         """gap 模式缓冲超限：原来静默 pop() 丢弃返回值，现在明确计数并可吐出不丢。"""
@@ -207,11 +215,42 @@ class FramingPolicy:
                 best = idx
         return best
 
+    def _extract_modbus(self) -> bool:
+        """Modbus 无帧头：逐字节搜索 CRC 有效的帧起点，跳过噪声前缀。
+
+        单纯用 frame_length()==0 判断半包会把噪声误当成半包而永远卡住缓冲
+        （随机噪声模糊测试 200 组只恢复 34 组）。这里直接扫描所有可能起点，
+        找到 CRC 通过的整帧就切出；找不到才当作半包等待后续字节。
+        """
+        buf = bytes(self._acc)
+        for rule in self.rules:
+            if rule.mode != "modbus":
+                continue
+            for i in range(len(buf)):
+                if buf[i] > 247:               # 合法 Modbus 站地址 0~247
+                    continue
+                size = rule.frame_length(buf[i:])
+                if size <= 0 or i + size > len(buf):
+                    continue
+                if not rule._crc_valid(buf[i:i + size]):
+                    continue
+                if i:
+                    self._note_drop("noise_prefix", i)
+                    del self._acc[:i]
+                self._ready.append(bytes(self._acc[:size]))
+                del self._acc[:size]
+                return True
+        return False
+
     def _extract(self) -> None:
         """循环切出所有完整帧；假帧头则跳过一个字节重找。"""
         guard = 0
         while self._acc and guard < 10000:
             guard += 1
+            if self.rules and all(r.mode == "modbus" for r in self.rules):
+                if self._extract_modbus():
+                    continue
+                break                          # 没有 CRC 有效帧 → 半包，等下一片
             start = self._find_header()
             if start < 0:
                 # 没有帧头：丢弃前面的噪声，只保留末尾 max(header)-1 字节
@@ -250,28 +289,32 @@ class FramingPolicy:
             del self._acc[:size]
 
     def ready(self, now: float | None = None) -> bool:
-        # 溢出帧（emit 策略）与规则帧都在 _ready 里，优先吐出
-        if self._ready:
-            return True
-        if self.rules or not self._acc:
-            return False
-        now = time.time() if now is None else now
-        return (now - self._last_byte_ts) >= self.gap
+        with self._lock:
+            # 溢出帧（emit 策略）与规则帧都在 _ready 里，优先吐出
+            if self._ready:
+                return True
+            if self.rules or not self._acc:
+                return False
+            now = time.time() if now is None else now
+            return (now - self._last_byte_ts) >= self.gap
 
     def pop(self) -> bytes | None:
-        if self._ready:
-            return self._ready.popleft()
-        if self.rules or not self._acc:
-            return None
-        out = bytes(self._acc)
-        self._acc.clear()
-        return out
+        with self._lock:
+            if self._ready:
+                return self._ready.popleft()
+            if self.rules or not self._acc:
+                return None
+            out = bytes(self._acc)
+            self._acc.clear()
+            return out
 
     def pending(self) -> int:
         """当前还没凑齐的半包字节数（gap 模式下恒为 0）。"""
-        return len(self._acc) if self.rules else 0
+        with self._lock:
+            return len(self._acc) if self.rules else 0
 
     def reset(self) -> None:
-        self._acc.clear()
-        self._last_byte_ts = 0.0
-        self._ready.clear()
+        with self._lock:
+            self._acc.clear()
+            self._last_byte_ts = 0.0
+            self._ready.clear()

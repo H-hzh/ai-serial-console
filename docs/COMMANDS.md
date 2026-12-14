@@ -569,8 +569,9 @@ _无参数_
 | `encoding` | string |  | `hex` | hex 或 text（可选值：`hex` / `text`） |
 | `timeout_ms` | integer |  | `300` | 等首帧的最长时间 |
 | `idle_ms` | integer |  | `40` | 收到首帧后再等多久收齐剩余帧 |
+| `response_matcher` | object |  | `None` | 应答过滤：hex/contains/prefix/dir/min_len/max_len/fields（可叠加）；不传则任意新帧都算应答 |
 
-返回：{sent, frames:[...], elapsed_ms}
+返回：{sent, frames:[...], frame_count, unmatched_frames, timeout, seq_start, seq_end, elapsed_ms}
 
 ### `script.activate`
 

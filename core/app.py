@@ -8,6 +8,8 @@ from __future__ import annotations
 import bisect
 import csv
 import json
+import os
+import tempfile
 import threading
 import time
 from collections import deque
@@ -32,6 +34,8 @@ HISTORY_FILE = PROFILE_DIR / "send_history.json"
 PROFILES_FILE = PROFILE_DIR / "sessions.json"
 SETTINGS_FILE = PROFILE_DIR / "settings.json"
 FRAME_KB = 7.14          # 单帧实测内存占用（含解析字段）
+MAX_SCRIPT_BYTES = 256 * 1024   # 导入脚本源码上限，挡住超大/恶意 payload
+MAX_PROFILE_BYTES = 1 * 1024 * 1024  # 导入配置文件上限
 MODBUS_FILE = PROFILE_DIR / "modbus_map.json"
 EXPORT_DIR = ROOT / "exports"
 
@@ -202,9 +206,36 @@ class App:
             return default
 
     @staticmethod
-    def _save_json(path: Path, payload: Any) -> None:
+    def _atomic_write_bytes(path: Path, data: bytes) -> None:
+        """临时文件 + fsync + os.replace：要么完整替换，要么原文件不动。
+
+        os.replace 替换的是路径本身，若 path 被换成符号链接也只替换链接，
+        不会跟随写入目录外目标——缓解 resolve() 与写入之间的 TOCTOU 竞争。
+        """
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp",
+                                        dir=str(path.parent))
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, path)
+        finally:
+            try:
+                tmp.unlink()
+            except FileNotFoundError:
+                pass
+
+    @staticmethod
+    def _atomic_write_text(path: Path, text: str) -> None:
+        App._atomic_write_bytes(path, text.encode("utf-8"))
+
+    @staticmethod
+    def _save_json(path: Path, payload: Any) -> None:
+        App._atomic_write_bytes(path,
+                                json.dumps(payload, ensure_ascii=False, indent=1).encode("utf-8"))
 
     # ---------- 事件 ----------
     def _on_frame_for(self, session_name: str, raw: bytes, src: str = "",
@@ -288,7 +319,10 @@ class App:
                       "encoding": {"type": "string", "desc": "hex 或 text", "enum": ["hex", "text"], "default": "hex"},
                       "timeout_ms": {"type": "integer", "desc": "等首帧的最长时间", "default": 300},
                       "idle_ms": {"type": "integer", "desc": "收到首帧后再等多久收齐剩余帧", "default": 40},
-                  }, returns="{sent, frames:[...], elapsed_ms}"))
+                      "response_matcher": {"type": "object",
+                                           "desc": "应答过滤：hex/contains/prefix/dir/min_len/max_len/fields（可叠加）；不传则任意新帧都算应答",
+                                           "default": None},
+                  }, returns="{sent, frames:[...], frame_count, unmatched_frames, timeout, seq_start, seq_end, elapsed_ms}"))
         r(Command("frames.tail", "读取最近 N 帧（含时间戳、HEX、解析字段）。AI 观察数据首选这个，不要拉全量", "readonly",
                   self.cmd_frames_tail, params={
                       "n": {"type": "integer", "desc": "取最近多少帧", "default": 20},
@@ -640,17 +674,67 @@ class App:
     def cmd_frames_tail(self, n: int = 20, with_fields: bool = True) -> list[dict]:
         return self.buffer.tail(n, with_fields)
 
+    @staticmethod
+    def _frame_matches(frame: dict, matcher: dict) -> bool:
+        """判断一帧是否符合 query 的应答匹配条件。
+
+        支持（可叠加，全部满足才算匹配）：
+          hex/contains —— HEX 子串（忽略空格大小写，兼容 0x 前缀）
+          prefix       —— HEX 前缀
+          dir          —— "rx"/"tx"
+          min_len/max_len —— 帧长范围（含端点）
+          fields       —— 解析字段子集，按键精确相等
+        不传条件时不匹配任何帧，避免误用 matcher={} 把主动上报当应答。
+        """
+        if not isinstance(matcher, dict) or not matcher:
+            return False
+        hx = str(frame.get("hex", "")).replace(" ", "").upper()
+        for key in ("hex", "contains", "prefix"):
+            raw = matcher.get(key)
+            if raw is None:
+                continue
+            needle = str(raw).replace(" ", "").replace("0X", "").replace("0x", "").upper()
+            if not needle:
+                continue
+            if key == "prefix":
+                if not hx.startswith(needle):
+                    return False
+            elif needle not in hx:
+                return False
+        want_dir = matcher.get("dir")
+        if want_dir and frame.get("dir") != want_dir:
+            return False
+        length = int(frame.get("len", 0) or 0)
+        min_len = matcher.get("min_len")
+        max_len = matcher.get("max_len")
+        if min_len is not None and length < int(min_len):
+            return False
+        if max_len is not None and length > int(max_len):
+            return False
+        want_fields = matcher.get("fields")
+        if want_fields:
+            got_fields = frame.get("fields") or {}
+            for key, value in want_fields.items():
+                if got_fields.get(key) != value:
+                    return False
+        return True
+
     def cmd_query(self, data: str, encoding: str = "hex", timeout_ms: int = 300,
-                  idle_ms: int = 40) -> dict:
+                  idle_ms: int = 40, response_matcher: dict | None = None) -> dict:
         """发送并等待应答（单设备事务，并发安全）。
 
-        两个契约：
+        三个契约：
         1. 发送和等待在同一调用里完成——拆成 send + capture 两次，快设备的应答
            可能在第二次调用开始前就到了，被当成历史帧漏掉。
         2. 整个"记录起点→发送→等待→读取"是临界区——多个 AI/外部调用者并发 query
            时，若各自取同一个 last_seq() 再 frames_since()，应答会互相串走。
            _query_lock 保证同时只有一个事务在跑，每个事务的起点唯一。
+        3. 可选 response_matcher：设备在请求间隙主动上报数据时，只有符合 matcher
+           的帧才算应答；不匹配的上报帧仍留在缓冲里供 frames.tail/capture 观察。
+           matcher 为空字典视为无效条件（ValueError），避免误把上报帧当应答。
         """
+        if response_matcher is not None and not response_matcher:
+            raise ValueError("response_matcher 不能为空，请至少给一个匹配条件")
         with self._query_lock:
             start = self.buffer.last_seq()
             payload = self._encode(data, encoding, "none")
@@ -659,19 +743,32 @@ class App:
             self._remember_send(data)
             self._remember_outgoing(payload)
 
+            def matched() -> list[dict]:
+                if not response_matcher:
+                    return self.buffer.frames_since(start)
+                return [f for f in self.buffer.frames_since(start)
+                        if self._frame_matches(f, response_matcher)]
+
             deadline = t0 + max(1, timeout_ms) / 1000.0
-            while self.buffer.last_seq() == start and time.time() < deadline:
+            hits: list[dict] = []
+            while time.time() < deadline:
+                hits = matched()
+                if hits:
+                    break
                 time.sleep(0.003)
 
-            got = self.buffer.last_seq() > start
+            got = bool(hits) if response_matcher else self.buffer.last_seq() > start
             if got and idle_ms > 0:
                 time.sleep(min(idle_ms, 500) / 1000.0)
 
-            frames = self.buffer.frames_since(start)
+            all_frames = self.buffer.frames_since(start)
+            frames = ([f for f in all_frames if self._frame_matches(f, response_matcher)]
+                      if response_matcher else all_frames)
             return {
                 "sent": " ".join(f"{b:02X}" for b in payload),
                 "frames": frames,
                 "frame_count": len(frames),
+                "unmatched_frames": len(all_frames) - len(frames) if response_matcher else 0,
                 "elapsed_ms": round((time.time() - t0) * 1000, 1),
                 "timeout": not got,
                 "seq_start": start,
@@ -1517,33 +1614,66 @@ class App:
         target = Path(path)
         if not target.exists():
             raise FileNotFoundError(str(target))
-        cfg = json.loads(target.read_text(encoding="utf-8"))
+        raw_cfg = target.read_text(encoding="utf-8")
+        if len(raw_cfg.encode("utf-8")) > MAX_PROFILE_BYTES:
+            raise ValueError(f"配置文件超过 {MAX_PROFILE_BYTES} 字节上限，拒绝导入")
+        cfg = json.loads(raw_cfg)
+        if not isinstance(cfg, dict):
+            raise ValueError("配置文件根节点必须是对象")
         final_name = name or cfg.get("_name") or target.stem
         # 安装脚本源码
         script_code = cfg.pop("_script_code", "")
         script_name = cfg.get("script")
         installed = False
         backed_up = None
-        if script_code and script_name:
-            # 安全1：路径穿越防护 —— 与脚本创建/更新共用同一套白名单 + resolve 边界校验
-            dest = safe_script_path(SCRIPT_DIR, str(script_name))
-            # 安全2：语法预校验 —— 坏脚本不落盘（exec 只编译不执行，避免引入即触发副作用）
-            try:
-                compile(script_code, "<imported-script>", "exec")
-            except SyntaxError as exc:
-                raise ValueError(f"配置自带脚本语法错误，拒绝导入: {exc}") from exc
-            # 安全3：覆盖已有脚本前留备份，避免误导入冲掉线上脚本
-            if dest.exists():
-                SCRIPT_DIR.mkdir(parents=True, exist_ok=True)
-                backup = SCRIPT_DIR / f"{dest.stem}.bak-{int(time.time())}.py.bak"
-                backup.write_text(dest.read_text(encoding="utf-8"), encoding="utf-8")
-                backed_up = backup.name
-            dest.write_text(script_code, encoding="utf-8")
-            installed = True
-        cfg.pop("_name", None)
-        data = self._load_json(PROFILES_FILE, {}) or {}
-        data[final_name] = cfg
-        self._save_json(PROFILES_FILE, data)
+        dest: Path | None = None
+        old_script: bytes | None = None
+        old_profiles: bytes | None = None
+        try:
+            if script_code and script_name:
+                if not isinstance(script_code, str):
+                    raise ValueError("配置自带脚本源码必须是字符串")
+                if len(script_code.encode("utf-8")) > MAX_SCRIPT_BYTES:
+                    raise ValueError(f"脚本超过 {MAX_SCRIPT_BYTES} 字节上限，拒绝导入")
+                # 安全1：路径穿越 / 保留名防护 —— 与脚本创建/更新共用同一套校验
+                dest = safe_script_path(SCRIPT_DIR, str(script_name))
+                # 安全2：语法预校验 —— 坏脚本不落盘（exec 只编译不执行，避免引入即触发副作用）
+                try:
+                    compile(script_code, "<imported-script>", "exec")
+                except SyntaxError as exc:
+                    raise ValueError(f"配置自带脚本语法错误，拒绝导入: {exc}") from exc
+                # 安全3：覆盖已有脚本前留字节级备份，避免误导入冲掉线上脚本
+                if dest.exists():
+                    old_script = dest.read_bytes()
+                    backup = SCRIPT_DIR / f"{dest.stem}.bak-{int(time.time())}.py.bak"
+                    self._atomic_write_bytes(backup, old_script)
+                    backed_up = backup.name
+                self._atomic_write_bytes(dest, script_code.encode("utf-8"))
+                installed = True
+            cfg.pop("_name", None)
+            data = self._load_json(PROFILES_FILE, {}) or {}
+            if not isinstance(data, dict):
+                data = {}
+            if PROFILES_FILE.exists():
+                old_profiles = PROFILES_FILE.read_bytes()
+            data[final_name] = cfg
+            self._save_json(PROFILES_FILE, data)
+        except Exception:
+            # 事务回滚：脚本和会话配置都恢复到导入前状态，避免半套配置
+            if dest is not None:
+                try:
+                    if old_script is not None:
+                        self._atomic_write_bytes(dest, old_script)
+                    elif dest.exists():
+                        dest.unlink()
+                except OSError:
+                    pass
+            if old_profiles is not None:
+                try:
+                    self._atomic_write_bytes(PROFILES_FILE, old_profiles)
+                except OSError:
+                    pass
+            raise
         return {"name": final_name, "script_installed": installed,
                 "script_backup": backed_up, "profile": cfg}
 

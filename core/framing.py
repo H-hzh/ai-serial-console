@@ -44,6 +44,9 @@ class FramingRule:
       checksum    校验类型："sum8"/"crc16_modbus"/"" 等；空表示不校验
       cksum_from_end 校验值之后还有几个字节（含 tail）。sum8: 1 表示校验在倒数第2字节；
                     crc16_modbus: 0 表示 CRC 占最后两字节（低字节在前）
+      direction     modbus 专用：master=按请求长度切、slave=按响应长度切、
+                    auto=两方向候选 + CRC 消歧（默认，向后兼容）。
+                    工业现场建议显式指定，避免 CRC 碰撞时短帧前缀被误切。
     """
 
     name: str = "rule"
@@ -57,6 +60,7 @@ class FramingRule:
     tail: bytes = b""
     checksum: str = ""
     cksum_from_end: int = 1
+    direction: str = "auto"
 
     def to_dict(self) -> dict:
         hx = lambda b: " ".join(f"{x:02X}" for x in b)
@@ -66,6 +70,7 @@ class FramingRule:
             "len_size": self.len_size, "len_endian": self.len_endian,
             "len_adjust": self.len_adjust, "tail": hx(self.tail),
             "checksum": self.checksum, "cksum_from_end": self.cksum_from_end,
+            "direction": self.direction,
         }
 
     @staticmethod
@@ -100,6 +105,7 @@ class FramingRule:
             len_endian=endian, len_adjust=_int("len_adjust"),
             tail=_hex("tail"), checksum=str(d.get("checksum", "") or ""),
             cksum_from_end=_int("cksum_from_end", 1),
+            direction=str(d.get("direction", "auto") or "auto").lower(),
         )
 
     def validate(self) -> None:
@@ -115,6 +121,8 @@ class FramingRule:
             raise ValueError(f"规则 {self.name}: 不支持校验 {self.checksum!r}")
         if self.mode == "modbus" and not self.checksum:
             raise ValueError(f"规则 {self.name}: modbus 模式需要 checksum=crc16_modbus")
+        if self.direction not in ("auto", "master", "slave"):
+            raise ValueError(f"规则 {self.name}: direction 只能是 auto/master/slave")
 
     @staticmethod
     def _crc16_modbus(data: bytes) -> int:
@@ -147,16 +155,22 @@ class FramingRule:
             return 0
         return total if len(buf) >= total else 0
 
+    @staticmethod
+    def _looks_like_modbus_start(addr: int, fc: int) -> bool:
+        """剩余字节是否像下一帧的开头（合法站地址 + 已知功能码）。"""
+        return 0 <= addr <= 247 and (fc in (1, 2, 3, 4, 5, 6, 15, 16) or bool(fc & 0x80))
+
     def _modbus_frame_length(self, buf: bytes) -> int:
-        """Modbus RTU 请求/响应双向分帧。
+        """Modbus RTU 请求/响应双向分帧（direction=master/slave/auto）。
 
         难点：请求和响应用同一功能码，但长度规则不同——
           03 读请求  = 站+FC+起始2+数量2+CRC = 8（buf[2] 是地址高位，不是字节数）
           03 读响应  = 站+FC+字节数+数据+CRC = 3+buf[2]+2
           10 写请求  = 站+FC+地址2+数量2+字节数+数据+CRC = 7+buf[6]+2
           10 写响应  = 站+FC+地址2+数量2+CRC = 8（buf[6] 是数量高位，不是字节数）
-        单纯按功能码猜长度必然切错某一方向。这里枚举候选长度（含显式 direction 覆盖），
-        用 CRC 校验挑出真正合法的那个：CRC 通过的候选即正确切分点。
+        master 只按请求长度、slave 只按响应长度；auto 枚举两方向候选并用 CRC 消歧。
+        多个候选 CRC 同时通过（碰撞）时：若短帧之后像下一帧起点则按连续多帧切短帧，
+        否则判定短帧是长帧前缀，取更长的候选。
         """
         if len(buf) < 2:
             return 0
@@ -164,24 +178,42 @@ class FramingRule:
         if fc & 0x80:                     # 异常响应：站+FC|80+异常码+CRC
             candidates = [5]
         elif fc in (1, 2, 3, 4):          # 读线圈/离散输入/保持/输入寄存器
-            candidates = [8, 5 + buf[2]] if len(buf) >= 3 else [8]
+            response = 5 + buf[2] if len(buf) >= 3 else 0
+            if self.direction == "master":
+                candidates = [8]
+            elif self.direction == "slave":
+                candidates = [response] if response else []
+            else:
+                candidates = [8] + ([response] if response else [])
         elif fc in (5, 6):                # 写单线圈/单寄存器：请求响应都是 8
             candidates = [8]
         elif fc in (15, 16):              # 写多个线圈/寄存器
-            candidates = [8, 7 + buf[6] + 2] if len(buf) >= 7 else [8]
+            write = 7 + buf[6] + 2 if len(buf) >= 7 else 0
+            if self.direction == "master":
+                candidates = [write] if write else []
+            elif self.direction == "slave":
+                candidates = [8]
+            else:
+                candidates = [8] + ([write] if write else [])
         else:
             return 0                      # 未知功能码：等更多字节或走噪声清理
 
-        # 用 CRC 挑出正确候选：CRC 通过的那个切分点就是真帧边界
-        valid = [s for s in candidates
-                 if 0 < s <= (1 << 20) and len(buf) >= s and self._crc_valid(buf[:s])]
+        candidates = [s for s in candidates if 0 < s <= (1 << 20)]
+        valid = sorted({s for s in candidates
+                        if len(buf) >= s and self._crc_valid(buf[:s])})
+        if len(valid) > 1:
+            for size in valid[:-1]:       # 短帧优先，但要先排除"长帧前缀碰撞"
+                rest = buf[size:]
+                if len(rest) >= 2 and self._looks_like_modbus_start(rest[0], rest[1]):
+                    return size
+            return valid[-1]
         if valid:
-            return min(valid)
+            return valid[0]
         # 没有 CRC 通过的：若还有候选没收全 → 半包，返回 0 让 _extract 等待；
         # 全部收齐却都不过 → 交 matches 判废（返回非 0 触发丢字节重找）。
         if any(s > len(buf) for s in candidates):
             return 0
-        return min((s for s in candidates if s > 0), default=0)
+        return min(candidates, default=0)
 
     def _crc_valid(self, frame: bytes) -> bool:
         """校验 Modbus RTU 整帧 CRC（低字节在前）。"""

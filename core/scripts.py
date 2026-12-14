@@ -52,6 +52,14 @@ def safe_script_path(base_dir: Path, name: str) -> Path:
     safe = "".join(ch for ch in name if ch.isalnum() or ch in "_- .()").strip()
     if not safe:
         raise ValueError("脚本名不能为空")
+    if len(safe) > 80:
+        raise ValueError(f"脚本名过长（最多 80 字符）: {name[:40]!r}...")
+    # Windows 保留设备名（含扩展名，如 CON.py）在 NTFS 上无法作为普通文件使用
+    stem = safe.split(".")[0].strip().upper()
+    reserved = {"CON", "PRN", "AUX", "NUL"} | {f"COM{i}" for i in range(1, 10)} \
+        | {f"LPT{i}" for i in range(1, 10)}
+    if stem in reserved:
+        raise ValueError(f"脚本名使用了 Windows 保留名称: {stem}")
     base = Path(base_dir).resolve()
     dest = (base / f"{safe}.py").resolve()
     if dest.parent != base:

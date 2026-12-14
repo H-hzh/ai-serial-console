@@ -478,8 +478,10 @@ def main() -> int:
     parser.add_argument("--mcp-port", type=int, default=8765)
     parser.add_argument("--rpc-port", type=int, default=8766)
     parser.add_argument("--rpc-token", default="", help="HTTP 控制端点访问 token（也可用 SERIAL_RPC_TOKEN）")
+    parser.add_argument("--rpc-allow-danger", action="store_true",
+                        help="显式允许 HTTP 端点的危险命令（默认禁用；也可用 SERIAL_RPC_ALLOW_DANGEROUS=1）")
     parser.add_argument("--rpc-no-danger", action="store_true",
-                        help="禁用 HTTP 端点的危险命令（也可用 SERIAL_RPC_ALLOW_DANGEROUS=0）")
+                        help="兼容旧参数；危险命令现在默认已禁用，此开关可显式强制关闭")
     args = parser.parse_args()
 
     if args.selftest:
@@ -494,8 +496,9 @@ def main() -> int:
 
     if not args.no_rpc:
         import rpc_server
+        danger = True if args.rpc_allow_danger else (False if args.rpc_no_danger else None)
         rpc_server.serve(app, port=args.rpc_port, token=args.rpc_token,
-                         dangerous_enabled=False if args.rpc_no_danger else None)
+                         dangerous_enabled=danger)
 
     if args.serve:
         print(f"控制端点已就绪")
