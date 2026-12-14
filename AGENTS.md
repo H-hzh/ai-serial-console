@@ -25,6 +25,14 @@ python runsd.py --serve        # 无界面常驻，给 Agent 用
 python tools/rpc.py health     # 确认活着，返回 69 条命令
 ```
 
+需要鉴权时（默认无 token、只绑 127.0.0.1，为兼容本机脚本）：
+
+```bash
+python runsd.py --serve --rpc-token mysecret --rpc-no-danger
+# 客户端从环境变量自动带 token：set SERIAL_RPC_TOKEN=mysecret（Windows）
+# 也可用 SERIAL_RPC_ALLOW_DANGEROUS=0 代替 --rpc-no-danger
+```
+
 ---
 
 ## 1. 我能做什么 / 不能做什么
@@ -479,6 +487,11 @@ tests/check_ai_handle.py  AI 面板双向拉手 / 头部 × 收起 / 顶栏按�
 tests/check_nav_combo.py  导航高亮互斥 + 标签页联动 + AI 助手项开关面板 + 工作空间折叠 + 统一 chevron 箭头验证（23 项）
 tests/check_profile_delete.py  配置行删除按钮：确认删除 / 取消保留 / dangerous 放行 / 空下拉框保护（7 项）
 tests/check_startup_layout.py  启动布局：show() 后默认尺寸按屏幕比例自适应（防压到最小）+ 字体警告 + 左栏宽度 + 会话/配置两行 + 拉手避让（8 项）
+tests/check_security_import.py  配置导入路径穿越（P0/RCE）：../、绝对路径拒绝 + 语法预校验 + 覆盖备份 + 导出防护（13 项）
+tests/check_modbus_framing.py  Modbus RTU 请求/响应双向分帧：CRC 消歧 + 读/写/异常 + 粘包半包噪声（18 项）
+tests/check_query_race.py  并发 query 事务锁：第二事务被挡 + 起点唯一 + 应答不串扰（8 项）
+tests/check_security_rpc.py  HTTP RPC：token 全端点鉴权 + 危险操作服务端授权 + 请求体上限 + 来源审计（15 项）
+tests/check_framing_health.py  断帧超限可观测性：丢弃计数/事件 + drop/emit 策略 + stats（19 项）
 tests/demo_agent_control.py  外部 Agent 控制全流程演示（可当接入模板）
 runsd.py              入口：GUI / --cli / --serve / --selftest
 scripts/receive/      解析脚本目录
@@ -495,6 +508,11 @@ python tests/check_ai_handle.py   # AI 面板双向拉手 + 头部 × 收起 + �
 python tests/check_nav_combo.py   # 导航互斥 + AI助手开关 + 工作空间折叠 + 统一箭头 23 项
 python tests/check_profile_delete.py  # 配置行删除按钮：确认删除 / 取消 / dangerous 7 项
 python tests/check_startup_layout.py  # 启动布局 / 默认尺寸 / 字体警告 / 左栏宽度 / 拉手避让 8 项
+python tests/check_security_import.py  # 配置导入路径穿越（P0）13 项
+python tests/check_modbus_framing.py   # Modbus 双向分帧 18 项
+python tests/check_query_race.py       # 并发 query 事务锁 8 项
+python tests/check_security_rpc.py     # HTTP RPC 鉴权与危险授权 15 项
+python tests/check_framing_health.py   # 断帧超限可观测性 19 项
 python tools/gen_docs.py --check  # 文档与命令表一致
 ```
 

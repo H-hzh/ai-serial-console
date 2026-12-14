@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -25,16 +26,26 @@ DEFAULT = "http://127.0.0.1:8766"
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def _token() -> str:
+    """从环境变量取 token；服务端配了 token 时客户端自动带上。"""
+    return os.environ.get("SERIAL_RPC_TOKEN", "") or ""
+
+
 def post(base: str, payload: dict, timeout: float = 120.0) -> dict:
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(base + "/call", data=data,
-                                 headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    if _token():
+        headers["X-RPC-Token"] = _token()
+    req = urllib.request.Request(base + "/call", data=data, headers=headers)
     with _OPENER.open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def get(base: str, path: str, timeout: float = 10.0) -> dict:
-    with _OPENER.open(base + path, timeout=timeout) as resp:
+    req = urllib.request.Request(base + path)
+    if _token():
+        req.add_header("X-RPC-Token", _token())
+    with _OPENER.open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

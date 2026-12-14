@@ -350,6 +350,11 @@ def render_html(fields: dict) -> str:   # 可选：富文本，只给界面接�
 | `tests/check_nav_combo.py` | 左侧导航高亮互斥 + 标签页联动 + AI 助手项开关面板 + 「工作空间」折叠导航模块 + 下拉框/数字框统一 chevron 箭头（23 项） |
 | `tests/check_profile_delete.py` | 配置行删除按钮：确认后删除 + 取消保留 + dangerous 放行 + 空下拉框保护（7 项） |
 | `tests/check_startup_layout.py` | 首次启动布局：`show()` 后默认尺寸按屏幕比例自适应（防止被布局压到最小）+ 下拉框无 `setPointSize -1` 警告 + 左栏默认最小可用宽度 + 会话/配置两行完整 + 拉手不遮挡帧操作按钮（8 项） |
+| `tests/check_security_import.py` | P0 配置导入路径穿越：`../`/反斜杠/绝对路径被拒 + 语法错误不落盘 + 覆盖前备份 + 导出侧防护（13 项） |
+| `tests/check_modbus_framing.py` | Modbus RTU 请求/响应双向分帧（CRC 消歧）：读/写单/写多个/异常帧 + 粘包/半包/噪声（18 项） |
+| `tests/check_query_race.py` | 并发 query 事务锁：确定性验证第二事务被锁挡住 + 起点唯一 + 应答不串扰（8 项） |
+| `tests/check_security_rpc.py` | HTTP RPC 鉴权：token 全端点校验 + 危险操作服务端授权 + 请求体上限 + 来源 IP 审计（15 项） |
+| `tests/check_framing_health.py` | 断帧缓冲可观测性：超限计数/事件 + drop/emit 策略 + 噪声计数 + stats（19 项） |
 | `tests/demo_agent_control.py` | 外部 Agent 经 HTTP 走完"观察 → 写脚本 → 回放 → 激活 → 读字段"全流程 |
 | `tools/gen_docs.py --check` | 文档与命令表一致 |
 
@@ -364,6 +369,11 @@ def render_html(fields: dict) -> str:   # 可选：富文本，只给界面接�
   用 `framing.set` 配帧定界规则（帧头/长度/帧尾）可根治，或 `frames.inspect` 先探测结构；
   仍不行才在解析脚本里自己切。
 - **TCP 服务端不做鉴权**，监听 `0.0.0.0` 时任何能连上来的客户端都会被接受，只在内网使用。
+- **HTTP RPC 默认无 token、只绑 127.0.0.1** 以兼容本机脚本；需要鉴权时用
+  `--rpc-token xxx`（或 `SERIAL_RPC_TOKEN`）开启——开启后所有端点含 `/audit` 都要带
+  `X-RPC-Token` 头；`--rpc-no-danger`（或 `SERIAL_RPC_ALLOW_DANGEROUS=0`）可禁用
+  危险命令，客户端传 `allow_dangerous=true` 也无法提权。`tools/rpc.py` 会自动从
+  环境变量带 token。请求体上限 1 MB，来源 IP 记入审计。
 - **循环发送没有速率保护**，`interval_ms` 可以调到 10ms。对真实设备别开这么猛，
   高频轮询会把从机压垮或造成总线冲突。
 - 目前只做了空闲断帧 + 脚本解析，没有独立的"协议帧解析器"可视化配置。
@@ -392,6 +402,11 @@ tests/check_ai_handle.py  AI 面板竖向拉手显隐联动验证
 tests/check_nav_combo.py  导航互斥 + AI 助手开关 + 工作空间折叠 + 统一箭头验证
 tests/check_profile_delete.py  配置行删除按钮验证（确认 / 取消 / dangerous 放行）
 tests/check_startup_layout.py  启动布局 / 字体警告 / 拉手避让验证
+tests/check_security_import.py  配置导入路径穿越安全验证
+tests/check_modbus_framing.py  Modbus 请求/响应双向分帧验证
+tests/check_query_race.py  并发 query 事务锁验证
+tests/check_security_rpc.py  HTTP RPC 鉴权 / 危险操作授权验证
+tests/check_framing_health.py  断帧缓冲超限可观测性验证
 tests/demo_agent_control.py  外部 Agent 控制全流程演示
 AGENTS.md          给 AI 会话的零上下文操作手册
 docs/COMMANDS.md   命令参考（自动生成）

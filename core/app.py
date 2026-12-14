@@ -19,7 +19,7 @@ from .framing import TEMPLATES as FRAMING_TEMPLATES, make_rule
 from .frames import Frame, FrameBuffer, FramingPolicy
 from .macros import DEFAULT_SET, MacroItem, MacroStore
 from .net_mgr import NetManager, local_ipv4_addresses
-from .scripts import ScriptEngine, check_loop_risk
+from .scripts import ScriptEngine, check_loop_risk, safe_script_path
 from .serial_mgr import SerialManager
 from .session import CODECS, Session
 
@@ -144,6 +144,8 @@ class App:
         self._active_session = "default"
         self.sessions["default"] = self._new_session("default")
         self.send_history: deque[str] = deque(self._load_json(HISTORY_FILE, []) or [], maxlen=50)
+        # 单设备事务锁：串行化 query 的"记录起点→发送→等待→读取"，防止并发串扰
+        self._query_lock = threading.RLock()
         self._last_request: dict[int, dict] = {}
         self._timer_stop = threading.Event()
         self._timer_thread: threading.Thread | None = None
@@ -640,34 +642,41 @@ class App:
 
     def cmd_query(self, data: str, encoding: str = "hex", timeout_ms: int = 300,
                   idle_ms: int = 40) -> dict:
-        """发送并等待应答。
+        """发送并等待应答（单设备事务，并发安全）。
 
-        发送和等待必须在同一个调用里完成：如果拆成 send + capture 两次调用，
-        快设备（或回环口）的应答可能在第二次调用开始前就到了，被当成历史帧漏掉。
+        两个契约：
+        1. 发送和等待在同一调用里完成——拆成 send + capture 两次，快设备的应答
+           可能在第二次调用开始前就到了，被当成历史帧漏掉。
+        2. 整个"记录起点→发送→等待→读取"是临界区——多个 AI/外部调用者并发 query
+           时，若各自取同一个 last_seq() 再 frames_since()，应答会互相串走。
+           _query_lock 保证同时只有一个事务在跑，每个事务的起点唯一。
         """
-        start = self.buffer.last_seq()
-        payload = self._encode(data, encoding, "none")
-        t0 = time.time()
-        self._require_link().write(payload)
-        self._remember_send(data)
-        self._remember_outgoing(payload)
+        with self._query_lock:
+            start = self.buffer.last_seq()
+            payload = self._encode(data, encoding, "none")
+            t0 = time.time()
+            self._require_link().write(payload)
+            self._remember_send(data)
+            self._remember_outgoing(payload)
 
-        deadline = t0 + max(1, timeout_ms) / 1000.0
-        while self.buffer.last_seq() == start and time.time() < deadline:
-            time.sleep(0.003)
+            deadline = t0 + max(1, timeout_ms) / 1000.0
+            while self.buffer.last_seq() == start and time.time() < deadline:
+                time.sleep(0.003)
 
-        got = self.buffer.last_seq() > start
-        if got and idle_ms > 0:
-            time.sleep(min(idle_ms, 500) / 1000.0)
+            got = self.buffer.last_seq() > start
+            if got and idle_ms > 0:
+                time.sleep(min(idle_ms, 500) / 1000.0)
 
-        frames = self.buffer.frames_since(start)
-        return {
-            "sent": " ".join(f"{b:02X}" for b in payload),
-            "frames": frames,
-            "frame_count": len(frames),
-            "elapsed_ms": round((time.time() - t0) * 1000, 1),
-            "timeout": not got,
-        }
+            frames = self.buffer.frames_since(start)
+            return {
+                "sent": " ".join(f"{b:02X}" for b in payload),
+                "frames": frames,
+                "frame_count": len(frames),
+                "elapsed_ms": round((time.time() - t0) * 1000, 1),
+                "timeout": not got,
+                "seq_start": start,
+                "seq_end": self.buffer.last_seq(),
+            }
 
     def cmd_frames_capture(self, ms: int = 1000, contains: str = "", limit: int = 50,
                            since_seq: int = -1) -> list[dict]:
@@ -718,7 +727,8 @@ class App:
     def cmd_framing_test(self, hex: str, rules: list | None = None, template: str = "") -> dict:
         parsed = self._rules_from_args(template, rules)
         if not parsed:
-            parsed = list(self.session.serial._framing_rules) or list(self.session.net._framing_rules)
+            parsed = list(getattr(self.session.serial, "_framing_rules", []) or []) or \
+                     list(getattr(self.session.net, "_framing_rules", []) or [])
         cleaned = hex.replace(",", " ").replace("0x", " ").replace("0X", " ")
         try:
             stream = bytes(int(t, 16) for t in cleaned.split())
@@ -726,11 +736,12 @@ class App:
             raise ValueError(f"HEX 格式错误: {exc}") from exc
         if not stream:
             raise ValueError("HEX 字节流为空")
-        policy = FramingPolicy(rules=parsed)
+        drops: list[dict] = []
+        policy = FramingPolicy(rules=parsed,
+                               on_drop=lambda reason, n: drops.append({"reason": reason, "bytes": n}))
         noise_before = len(stream)
         policy.feed(stream)
         out = []
-        seen = set()
         while policy.ready():
             raw = policy.pop()
             matched = next((r.name for r in parsed if r.matches(raw)), "")
@@ -740,7 +751,8 @@ class App:
         return {"mode": "rules" if parsed else "gap", "frames": out,
                 "pending": policy.pending(),
                 "noise_dropped": max(0, noise_before - consumed - policy.pending()),
-                "stream_bytes": len(stream), "frame_count": len(out)}
+                "stream_bytes": len(stream), "frame_count": len(out),
+                "health": policy.stats(), "drop_events": drops}
 
     def cmd_frames_clear(self) -> dict:
         return {"cleared": self.buffer.clear()}
@@ -1492,7 +1504,7 @@ class App:
         # 附带激活脚本的源码，便于分享后直接安装
         script_name = cfg.get("script")
         if script_name:
-            src = SCRIPT_DIR / f"{script_name}.py"
+            src = safe_script_path(SCRIPT_DIR, str(script_name))
             if src.exists():
                 cfg["_script_code"] = src.read_text(encoding="utf-8")
         EXPORT_DIR.mkdir(parents=True, exist_ok=True)
@@ -1511,15 +1523,29 @@ class App:
         script_code = cfg.pop("_script_code", "")
         script_name = cfg.get("script")
         installed = False
+        backed_up = None
         if script_code and script_name:
-            dest = SCRIPT_DIR / f"{script_name}.py"
+            # 安全1：路径穿越防护 —— 与脚本创建/更新共用同一套白名单 + resolve 边界校验
+            dest = safe_script_path(SCRIPT_DIR, str(script_name))
+            # 安全2：语法预校验 —— 坏脚本不落盘（exec 只编译不执行，避免引入即触发副作用）
+            try:
+                compile(script_code, "<imported-script>", "exec")
+            except SyntaxError as exc:
+                raise ValueError(f"配置自带脚本语法错误，拒绝导入: {exc}") from exc
+            # 安全3：覆盖已有脚本前留备份，避免误导入冲掉线上脚本
+            if dest.exists():
+                SCRIPT_DIR.mkdir(parents=True, exist_ok=True)
+                backup = SCRIPT_DIR / f"{dest.stem}.bak-{int(time.time())}.py.bak"
+                backup.write_text(dest.read_text(encoding="utf-8"), encoding="utf-8")
+                backed_up = backup.name
             dest.write_text(script_code, encoding="utf-8")
             installed = True
         cfg.pop("_name", None)
         data = self._load_json(PROFILES_FILE, {}) or {}
         data[final_name] = cfg
         self._save_json(PROFILES_FILE, data)
-        return {"name": final_name, "script_installed": installed, "profile": cfg}
+        return {"name": final_name, "script_installed": installed,
+                "script_backup": backed_up, "profile": cfg}
 
     # ---------- 汇总 ----------
     def cmd_app_status(self) -> dict:

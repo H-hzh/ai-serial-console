@@ -28,12 +28,19 @@ class SerialManager:
         self._ser: serial.Serial | None = None
         self._thread: threading.Thread | None = None
         self._running = threading.Event()
-        self._policy = FramingPolicy()
+        self._policy = self._make_policy()
         self._framing_rules: list = []
         self._lock = threading.RLock()
         self.tx_bytes = 0
         self.rx_bytes = 0
         self.params: dict = {}
+
+    def _make_policy(self, gap_ms: int = 15, rules: list | None = None) -> FramingPolicy:
+        """统一构造断帧策略，把静默丢弃转成可追踪事件。"""
+        def on_drop(reason: str, nbytes: int) -> None:
+            self._on_event({"type": "framing_drop", "reason": reason,
+                            "bytes": nbytes, "link": "serial"})
+        return FramingPolicy(gap_ms=gap_ms, rules=rules, on_drop=on_drop)
 
     # ---------- 端口发现 ----------
     @staticmethod
@@ -86,7 +93,7 @@ class SerialManager:
             elif flow == "xonxoff":
                 ser.xonxoff = True
             self._ser = ser
-            self._policy = FramingPolicy(gap_ms=gap_ms, rules=self._framing_rules)
+            self._policy = self._make_policy(gap_ms=gap_ms, rules=self._framing_rules)
             self.rx_bytes = 0
             self.tx_bytes = 0
             self.params = {
@@ -135,6 +142,7 @@ class SerialManager:
             "rules": [r.to_dict() for r in self._policy.rules],
             "gap_ms": round(self._policy.gap * 1000, 1),
             "pending": self._policy.pending(),
+            "health": self._policy.stats(),
         }
 
     def write(self, data: bytes) -> dict:

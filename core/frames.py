@@ -108,13 +108,44 @@ class FramingPolicy:
     """
 
     def __init__(self, gap_ms: int = 15, max_frame_bytes: int = 8192,
-                 rules: list[FramingRule] | None = None) -> None:
+                 rules: list[FramingRule] | None = None,
+                 overflow_policy: str = "drop",
+                 on_drop: Any | None = None) -> None:
         self.gap = max(1, gap_ms) / 1000.0
         self.max_frame_bytes = max_frame_bytes
         self.rules: list[FramingRule] = list(rules or [])
+        # 超长帧策略：drop=历史行为（超限丢弃，兼容）；emit=超限数据作为一帧吐出不丢
+        self.overflow_policy = "emit" if overflow_policy == "emit" else "drop"
+        self.on_drop = on_drop          # 可选回调 on_drop(reason, nbytes)
         self._acc = bytearray()
         self._last_byte_ts = 0.0
         self._ready: deque[bytes] = deque()
+        # 可观测性统计（累计，跨 reset 不清零，便于长期监控）
+        self.dropped_bytes = 0
+        self.dropped_chunks = 0
+        self.overflows = 0
+
+    def _note_drop(self, reason: str, nbytes: int) -> None:
+        if nbytes <= 0:
+            return
+        self.dropped_bytes += nbytes
+        self.dropped_chunks += 1
+        if self.on_drop is not None:
+            try:
+                self.on_drop(reason, nbytes)
+            except Exception:  # noqa: BLE001 - 统计回调不该影响采集
+                pass
+
+    def stats(self) -> dict:
+        """断帧健康度：待处理半包 + 累计丢弃/超限，供 UI 与命令层观测。"""
+        return {
+            "mode": self.mode,
+            "pending": len(self._acc) if self.rules else 0,
+            "dropped_bytes": self.dropped_bytes,
+            "dropped_chunks": self.dropped_chunks,
+            "overflows": self.overflows,
+            "overflow_policy": self.overflow_policy,
+        }
 
     @property
     def mode(self) -> str:
@@ -138,14 +169,29 @@ class FramingPolicy:
             self._acc.extend(chunk)
             self._last_byte_ts = time.time()
             if len(self._acc) >= self.max_frame_bytes:
-                self.pop()
+                self._handle_overflow()
+
+    def _handle_overflow(self) -> None:
+        """gap 模式缓冲超限：原来静默 pop() 丢弃返回值，现在明确计数并可吐出不丢。"""
+        self.overflows += 1
+        n = len(self._acc)
+        if self.overflow_policy == "emit":
+            # 不丢数据：把满缓冲作为一帧送入 ready 队列，交给调用方
+            self._ready.append(bytes(self._acc))
+            self._acc.clear()
+        else:
+            self._note_drop("gap_overflow", n)
+            self._acc.clear()
 
     def _bound(self) -> None:
         """防止噪声把缓冲撑爆：超限且没有帧头时从头丢到只剩一个最大帧。"""
         if len(self._acc) <= self.max_frame_bytes:
             return
         if self._find_header() < 0:
-            del self._acc[:len(self._acc) - self.max_frame_bytes]
+            excess = len(self._acc) - self.max_frame_bytes
+            self.overflows += 1
+            self._note_drop("no_header_overflow", excess)
+            del self._acc[:excess]
 
     def _find_header(self) -> int:
         """返回缓冲里最早的可能帧起点；没有明确帧头（raw/modbus）返回 0。"""
@@ -171,9 +217,12 @@ class FramingPolicy:
                 # 没有帧头：丢弃前面的噪声，只保留末尾 max(header)-1 字节
                 max_head = max((len(r.header) for r in self.rules if r.header), default=0)
                 if max_head and len(self._acc) > max_head - 1:
-                    del self._acc[:len(self._acc) - (max_head - 1)]
+                    n = len(self._acc) - (max_head - 1)
+                    self._note_drop("noise_no_header", n)
+                    del self._acc[:n]
                 break
             if start > 0:
+                self._note_drop("noise_prefix", start)
                 del self._acc[:start]
             size = 0
             hit: FramingRule | None = None
@@ -194,23 +243,25 @@ class FramingPolicy:
                 )
                 if incomplete and len(self._acc) < self.max_frame_bytes:
                     break
+                self._note_drop("bad_frame_byte", 1)
                 del self._acc[:1]
                 continue
             self._ready.append(bytes(self._acc[:size]))
             del self._acc[:size]
 
     def ready(self, now: float | None = None) -> bool:
-        if self.rules:
-            return bool(self._ready)
-        if not self._acc:
+        # 溢出帧（emit 策略）与规则帧都在 _ready 里，优先吐出
+        if self._ready:
+            return True
+        if self.rules or not self._acc:
             return False
         now = time.time() if now is None else now
         return (now - self._last_byte_ts) >= self.gap
 
     def pop(self) -> bytes | None:
-        if self.rules:
-            return self._ready.popleft() if self._ready else None
-        if not self._acc:
+        if self._ready:
+            return self._ready.popleft()
+        if self.rules or not self._acc:
             return None
         out = bytes(self._acc)
         self._acc.clear()

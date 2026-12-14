@@ -477,6 +477,9 @@ def main() -> int:
     parser.add_argument("--no-rpc", action="store_true", help="不启动 HTTP 控制端点")
     parser.add_argument("--mcp-port", type=int, default=8765)
     parser.add_argument("--rpc-port", type=int, default=8766)
+    parser.add_argument("--rpc-token", default="", help="HTTP 控制端点访问 token（也可用 SERIAL_RPC_TOKEN）")
+    parser.add_argument("--rpc-no-danger", action="store_true",
+                        help="禁用 HTTP 端点的危险命令（也可用 SERIAL_RPC_ALLOW_DANGEROUS=0）")
     args = parser.parse_args()
 
     if args.selftest:
@@ -491,7 +494,8 @@ def main() -> int:
 
     if not args.no_rpc:
         import rpc_server
-        rpc_server.serve(app, port=args.rpc_port)
+        rpc_server.serve(app, port=args.rpc_port, token=args.rpc_token,
+                         dangerous_enabled=False if args.rpc_no_danger else None)
 
     if args.serve:
         print(f"控制端点已就绪")

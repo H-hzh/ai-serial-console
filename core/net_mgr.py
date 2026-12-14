@@ -58,9 +58,13 @@ class _Peer:
         self.sock = sock
         self.addr = addr
         self.key = f"{addr[0]}:{addr[1]}"
-        self.policy = FramingPolicy(gap_ms=gap_ms, rules=rules)
         self.on_frame = on_frame
         self.on_event = on_event
+
+        def on_drop(reason: str, nbytes: int) -> None:
+            on_event({"type": "framing_drop", "reason": reason,
+                      "bytes": nbytes, "link": f"net:{self.key}"})
+        self.policy = FramingPolicy(gap_ms=gap_ms, rules=rules, on_drop=on_drop)
         self.last_active = time.time()
         self.thread = threading.Thread(target=self._loop, name=f"net-{self.key}", daemon=True)
 
@@ -124,13 +128,19 @@ class NetManager:
         self._listener: socket.socket | None = None
         self._udp: socket.socket | None = None
         self._udp_peer: tuple | None = None
-        self._udp_policy = FramingPolicy()
+        self._udp_policy = self._make_udp_policy()
         self._running = threading.Event()
         self._accept_thread: threading.Thread | None = None
         self._udp_thread: threading.Thread | None = None
         self._last_peer: str | None = None
         self.rx_bytes = 0
         self.tx_bytes = 0
+
+    def _make_udp_policy(self, gap_ms: int = 15, rules: list | None = None) -> FramingPolicy:
+        def on_drop(reason: str, nbytes: int) -> None:
+            self._on_event({"type": "framing_drop", "reason": reason,
+                            "bytes": nbytes, "link": "udp"})
+        return FramingPolicy(gap_ms=gap_ms, rules=rules, on_drop=on_drop)
         self.gap_ms = GAP_DEFAULT_MS
         self._framing_rules: list = []
 
@@ -176,11 +186,19 @@ class NetManager:
     def framing_status(self) -> dict:
         with self._lock:
             rules = getattr(self, "_framing_rules", [])
+            policies = [p.policy for p in self._peers.values()] + [self._udp_policy]
+            health = {
+                "dropped_bytes": sum(p.dropped_bytes for p in policies),
+                "dropped_chunks": sum(p.dropped_chunks for p in policies),
+                "overflows": sum(p.overflows for p in policies),
+                "pending": sum(len(p._acc) if p.rules else 0 for p in policies),
+            }
             return {
                 "mode": "rules" if rules else "gap",
                 "rules": [r.to_dict() for r in rules],
                 "gap_ms": self.gap_ms,
                 "peers": len(self._peers),
+                "health": health,
             }
 
     # ---------- 打开 ----------
@@ -199,7 +217,8 @@ class NetManager:
             self._peers.clear()
             self._last_peer = None
             self._udp_peer = None
-            self._udp_policy = FramingPolicy(gap_ms=self.gap_ms, rules=self._framing_rules)
+            self._udp_policy = self._make_udp_policy(gap_ms=self.gap_ms,
+                                                     rules=self._framing_rules)
             self.params = {
                 "kind": kind, "remote_ip": remote_ip, "remote_port": remote_port,
                 "local_ip": local_ip, "local_port": local_port, "gap_ms": self.gap_ms,

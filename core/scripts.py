@@ -37,6 +37,28 @@ SAFE_BUILTIN_NAMES = (
 )
 
 
+def safe_script_path(base_dir: Path, name: str) -> Path:
+    """把外部传入的脚本名解析为 ``base_dir`` 下的 .py 路径。
+
+    统一白名单过滤（禁止 ``/``、``\\``、绝对路径与空名），再用 ``resolve()``
+    二次校验结果必须仍直接位于 ``base_dir`` 内，防止 ``../../evil`` 之类穿越。
+    脚本创建/更新/删除与配置导入共用这一套规则。
+    """
+    if not isinstance(name, str):
+        raise ValueError("脚本名必须是字符串")
+    # 显式拒绝路径分隔符与父目录片段，不静默净化成怪名字
+    if "/" in name or "\\" in name or ".." in name or name.strip().startswith("."):
+        raise ValueError(f"非法脚本名: {name!r}")
+    safe = "".join(ch for ch in name if ch.isalnum() or ch in "_- .()").strip()
+    if not safe:
+        raise ValueError("脚本名不能为空")
+    base = Path(base_dir).resolve()
+    dest = (base / f"{safe}.py").resolve()
+    if dest.parent != base:
+        raise ValueError(f"非法脚本名: {name!r}")
+    return dest
+
+
 def _u16be(b: bytes, off: int) -> int:
     return int.from_bytes(b[off:off + 2], "big")
 
@@ -402,10 +424,7 @@ class ScriptEngine:
         return value
 
     def _path(self, name: str) -> Path:
-        safe = "".join(c for c in name if c.isalnum() or c in "_- .()").strip()
-        if not safe:
-            raise ValueError("脚本名不能为空")
-        return self.dir / f"{safe}.py"
+        return safe_script_path(self.dir, name)
 
     @staticmethod
     def _compile(code: str) -> dict:

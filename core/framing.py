@@ -130,23 +130,7 @@ class FramingRule:
         if self.mode == "fixed":
             return self.length if len(buf) >= self.length else 0
         if self.mode == "modbus":
-            # Modbus RTU 无长度字段：从站号+功能码推。03/06/10 长度在字节 2
-            if len(buf) < 2:
-                return 0
-            fc = buf[1]
-            if fc & 0x80:                 # 异常应答：站+功能码+错误码+CRC
-                size = 5
-            elif fc in (1, 2, 3, 4):
-                if len(buf) < 3:
-                    return 0
-                size = 3 + buf[2] + 2     # 站+功能码+字节数+数据+CRC
-            elif fc in (5, 6, 15, 16):
-                size = 8                  # 站+功能码+4字节参数+CRC（写多个会更长，见下）
-                if fc in (15, 16) and len(buf) >= 7:
-                    size = 7 + buf[6] + 2
-            else:
-                return 0
-            return size if len(buf) >= size else 0
+            return self._modbus_frame_length(buf)
         prefix = self.len_offset + self.len_size
         need = prefix + len(self.tail)
         if len(buf) < need:
@@ -162,6 +146,49 @@ class FramingRule:
         if total <= 0 or total > 1 << 20:      # 1 MB 上限，挡住长度字段乱跳
             return 0
         return total if len(buf) >= total else 0
+
+    def _modbus_frame_length(self, buf: bytes) -> int:
+        """Modbus RTU 请求/响应双向分帧。
+
+        难点：请求和响应用同一功能码，但长度规则不同——
+          03 读请求  = 站+FC+起始2+数量2+CRC = 8（buf[2] 是地址高位，不是字节数）
+          03 读响应  = 站+FC+字节数+数据+CRC = 3+buf[2]+2
+          10 写请求  = 站+FC+地址2+数量2+字节数+数据+CRC = 7+buf[6]+2
+          10 写响应  = 站+FC+地址2+数量2+CRC = 8（buf[6] 是数量高位，不是字节数）
+        单纯按功能码猜长度必然切错某一方向。这里枚举候选长度（含显式 direction 覆盖），
+        用 CRC 校验挑出真正合法的那个：CRC 通过的候选即正确切分点。
+        """
+        if len(buf) < 2:
+            return 0
+        fc = buf[1]
+        if fc & 0x80:                     # 异常响应：站+FC|80+异常码+CRC
+            candidates = [5]
+        elif fc in (1, 2, 3, 4):          # 读线圈/离散输入/保持/输入寄存器
+            candidates = [8, 5 + buf[2]] if len(buf) >= 3 else [8]
+        elif fc in (5, 6):                # 写单线圈/单寄存器：请求响应都是 8
+            candidates = [8]
+        elif fc in (15, 16):              # 写多个线圈/寄存器
+            candidates = [8, 7 + buf[6] + 2] if len(buf) >= 7 else [8]
+        else:
+            return 0                      # 未知功能码：等更多字节或走噪声清理
+
+        # 用 CRC 挑出正确候选：CRC 通过的那个切分点就是真帧边界
+        valid = [s for s in candidates
+                 if 0 < s <= (1 << 20) and len(buf) >= s and self._crc_valid(buf[:s])]
+        if valid:
+            return min(valid)
+        # 没有 CRC 通过的：若还有候选没收全 → 半包，返回 0 让 _extract 等待；
+        # 全部收齐却都不过 → 交 matches 判废（返回非 0 触发丢字节重找）。
+        if any(s > len(buf) for s in candidates):
+            return 0
+        return min((s for s in candidates if s > 0), default=0)
+
+    def _crc_valid(self, frame: bytes) -> bool:
+        """校验 Modbus RTU 整帧 CRC（低字节在前）。"""
+        if len(frame) < 4:
+            return False
+        crc = self._crc16_modbus(frame[:-2])
+        return frame[-2] == (crc & 0xFF) and frame[-1] == (crc >> 8)
 
     def matches(self, frame: bytes) -> bool:
         """帧尾/校验二次确认，挡掉假帧头。"""
