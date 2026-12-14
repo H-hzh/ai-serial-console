@@ -274,13 +274,25 @@ rpc.py call script.create '{"name":"dev_a","code":"def parse(raw):\n    ..."}'
 不污染已激活脚本。单帧默认 500ms 超时（`script.timeout` 可调），超时 kill 子进程；
 连续超时 3 次自动停用；Worker 崩溃最多重建一次并重新 LOAD，再失败则安全停用且只影响本会话。
 `while True` 无出口在 `script.create/activate` 时给 warnings。超时帧 `fields.__error__`
-写明原因，采集不中断。`script.state` 看 `timeouts` / `last_error` / `isolation` / `worker`。
+写明原因，采集不中断。`script.state` 看 `timeouts` / `last_error` / `isolation` /
+`worker{job}`（含 OS 级护栏的实际状态与降级原因）。
+
+**Windows Job Object（process 模式）**：每个 Worker 一个 Job，内存默认 512MB、
+CPU 硬上限默认 25%，`KILL_ON_JOB_CLOSE` + `TerminateJobObject` 在超时/kill/退出时
+连同孙进程一起清理。超限的分配在脚本里表现为 `MemoryError`。`worker.job.status=active`
+表示护栏生效；`inactive` 时读 `reason`。
+
+```bash
+python runsd.py --serve --script-memory-mb 256 --script-cpu-percent 10
+python runsd.py --serve --script-job-required   # 没护栏就拒绝启动 Worker
+# 或 SERIAL_SCRIPT_JOB_MEMORY_MB / SERIAL_SCRIPT_JOB_CPU_PERCENT / SERIAL_SCRIPT_JOB_REQUIRED=1
+```
 
 模式切换：`python runsd.py --serve --script-isolation thread`（或 `SERIAL_SCRIPT_ISOLATION=thread`）。
 `thread` 是高频回退模式，仍在宿主 `exec()` 用户代码、只有 `settrace` 超时保护，
-**不提供故障隔离**；显式命令行参数优先于环境变量。进程隔离不是完整沙箱——
-子进程与宿主同用户权限，受限 builtins/禁 import 仍是纵深防御。
-OS 级资源硬限制（Job Object 内存/CPU、子进程树清理）未实现，属后续加固阶段。
+**不提供故障隔离且不受 Job 约束**；显式命令行参数优先于环境变量。进程隔离不是完整沙箱——
+子进程与宿主同用户权限，Job 只管内存/CPU/进程树，不做权限隔离，
+受限 builtins/禁 import 仍是纵深防御。
 
 ```python
 def parse(raw: bytes) -> dict | None:
@@ -496,7 +508,10 @@ core/bus.py           命令总线（命令表 / 三级风险 / 审计）+ 事�
 core/frames.py        帧模型、环形缓冲（默认 10000，可调）、断帧策略（gap + 规则双模式）
 core/framing.py       帧定界规则模型（帧头/长度/帧尾/校验）+ 内置协议模板
 core/serial_mgr.py    串口读写线程，唯一持有 pyserial 句柄
-core/scripts.py       脚本引擎（加载 / 校验 / 回放 / 热重载 / daemon 线程 + 超时熔断）
+core/scripts.py       脚本引擎（加载 / 校验 / 回放 / 热重载 / 超时熔断 / 隔离模式）
+core/script_job.py    Windows Job Object 护栏（内存/CPU 硬上限、进程树清理、降级）
+core/script_process.py 宿主侧 Worker 代理（JSONL IPC / 超时 / 重建上限）
+core/script_worker.py  子进程入口（用户代码唯一执行点）
 core/net_mgr.py       TCP 客户端 / TCP 服务端 / UDP，与串口同样的 open/write/status 契约
 core/macros.py        扩展命令集存储（profiles/commands/*.json）
 core/app.py           装配层 + 69 条命令的实现 ← 加新命令改这里
@@ -526,6 +541,7 @@ tests/check_modbus_bound.py  Modbus 半包缓冲有界：噪声裁剪 + 半包�
 tests/check_security_bind.py  RPC 短读防护（提前断开不执行命令）+ 非回环强制 token + 显式逃生开关（7 项）
 tests/check_script_worker.py  脚本 Worker 进程基础设施 Phase 1：JSONL 边界 + 子进程执行 + 超时 kill + 崩溃/协议错 + 重建 + 无孤儿（30 项）。仅测新增三层，未接入 ScriptEngine
 tests/check_script_isolation.py  进程隔离 Phase 2：主进程零 exec + validate 临时 Worker 隔离 + render/render_html 死循环不阻塞 + 崩溃跨会话隔离 + 重建上限 + 无孤儿 + 热重载清状态 + P50/P95/P99（24 项）
+tests/check_script_job.py  Windows Job Object 加固：内存/CPU 回读 + 超限分配失败 + CPU 硬上限实测 + 孙进程清理 + strict/降级 + 配置透传（31 项）
 tests/stress_modbus.py  Modbus 规模压力：随机帧 + CRC 碰撞 1 万组（FULL=10 万）+ 持续噪声缓冲有界。单独跑，不进默认 check_*
 tests/stress_proto.py  TCP 粘包/半包 1 万组 + Query 并发 1000 + RPC 非法 1000 + 导入回滚 100（FULL 各 3 倍）。单独跑
 tests/demo_agent_control.py  外部 Agent 控制全流程演示（可当接入模板）
@@ -557,6 +573,7 @@ python tests/check_modbus_bound.py    # Modbus 半包缓冲有界 / 超时 / 统
 python tests/check_security_bind.py   # RPC 短读防护 / 非回环强制 token 7 项
 python tests/check_script_worker.py   # 脚本 Worker 进程基础设施 Phase 1 30 项（独立三层）
 python tests/check_script_isolation.py # 脚本进程隔离 Phase 2 24 项（业务路径）
+python tests/check_script_job.py       # Windows Job Object 内存/CPU/进程树 31 项
 python tools/gen_docs.py --check  # 文档与命令表一致
 
 # 规模压力（耗时较长，按需单独跑，不进上面的默认清单）

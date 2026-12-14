@@ -345,16 +345,31 @@ Worker 崩溃最多自动重建一次并重新 LOAD，再失败则安全停用�
 进程隔离隔离的是**崩溃与普通资源故障**，不是完整沙箱——子进程与宿主同用户权限，
 受限 builtins/禁 import 仍作为纵深防御保留。
 
+**Windows OS 级硬限制（process 模式）**：每个 Worker 单独挂一个 Job Object：
+
+| 约束 | 默认值 | 效果 |
+|---|---|---|
+| 进程/Job 内存上限 | 512 MB | 超限后脚本分配抛 `MemoryError`，不拖垮整机 |
+| CPU 硬上限 | 25% | `CPU_RATE_CONTROL_HARD_CAP`，Job 内所有进程共享配额 |
+| `KILL_ON_JOB_CLOSE` + `TerminateJobObject` | 常开 | 超时/kill/退出时连同脚本派生的孙进程一起清理 |
+
+护栏不可用时（非 Windows、老系统、宿主已在不兼容的 Job 中）默认**降级运行**，
+在 `script.state` 的 `worker.job` 里写明 `status=inactive` 和 `reason`；
+需要"没护栏就不跑"时加 `--script-job-required`。`worker.job` 同时回显实际生效的
+`memory_mb` / `cpu_percent` / `assigned` / `memory` / `cpu` 状态。
+
 ```bash
-python runsd.py --serve                    # 默认 process，每个会话按需起独立子进程
+python runsd.py --serve                    # 默认 process，512MB / CPU 25% Job 护栏
+python runsd.py --serve --script-memory-mb 256 --script-cpu-percent 10
+python runsd.py --serve --script-job-required       # 护栏不可用则拒绝启动 Worker
 python runsd.py --serve --script-isolation thread   # 回退到宿主线程（含 exec，仅供高频场景）
-# 也可用 SERIAL_SCRIPT_ISOLATION=thread，显式命令行参数优先
+# 环境变量：SERIAL_SCRIPT_JOB_MEMORY_MB / SERIAL_SCRIPT_JOB_CPU_PERCENT /
+#           SERIAL_SCRIPT_JOB_REQUIRED=1；显式参数优先
 ```
 
 `thread` 回退模式仍在宿主进程 `exec()` 用户代码，只有 `settrace` 超时保护，
-**不提供故障隔离**；选择它即表示接受该风险。创建/激活时 `while True` 无出口会给出静态警告。
-操作系统级资源硬限制（Windows Job Object 内存/CPU 限制、子进程树清理）尚未实现，
-属于后续加固阶段；脚本若自行派生后代进程，仅 kill Worker 不保证后代退出。
+**不提供故障隔离**，也不受 Job Object 约束；选择它即表示接受该风险。
+创建/激活时 `while True` 无出口会给出静态警告。
 
 脚本文件改动会被自动热重载（界面模式 60ms、服务模式 100ms 查一次 mtime），所以 AI 用
 `script.update` 改完文件，即使不调用 `script.activate` 也会生效。
@@ -382,6 +397,7 @@ python runsd.py --serve --script-isolation thread   # 回退到宿主线程（�
 | `tests/check_security_bind.py` | RPC 短读防护（提前断开不执行命令）+ 非回环强制 token + 显式逃生开关 + 回环兼容（7 项） |
 | `tests/check_script_worker.py` | 进程隔离 Phase 1 基础设施：JSONL 边界 + 子进程执行 + 超时 kill + 崩溃/协议错 + 重建 + 无孤儿（30 项，独立三层） |
 | `tests/check_script_isolation.py` | 进程隔离 Phase 2 业务路径：主进程零 exec + validate 临时 Worker + render 死循环不阻塞 + 跨会话崩溃隔离 + 重建上限 + 热重载 + P50/P95/P99（24 项） |
+| `tests/check_script_job.py` | Windows Job Object 硬限制：内存回读与超限分配失败 + CPU 硬上限实测（1% 配额下 1s 墙钟仅用 0.3~0.47s CPU）+ 孙进程随 Job 清理 + strict/降级 + 配置透传（31 项） |
 | `tests/stress_modbus.py` | 规模压力（单独跑）：Modbus 随机帧 + CRC 碰撞 1 万组（`STRESS_FULL=1` 为 10 万）+ 持续噪声缓冲有界 |
 | `tests/stress_proto.py` | 规模压力（单独跑）：TCP 粘包/半包 1 万组 + 并发 Query/RPC 各 1000 + 导入回滚 100（`STRESS_FULL=1` 各 3 倍） |
 | `tests/demo_agent_control.py` | 外部 Agent 经 HTTP 走完"观察 → 写脚本 → 回放 → 激活 → 读字段"全流程 |
@@ -393,7 +409,8 @@ python runsd.py --serve --script-isolation thread   # 回退到宿主线程（�
   采样，否则上下文直接爆。
 - **只适合"慢闭环"。** 网络 + 推理延迟 0.5~3 秒，能编排测试序列、解释异常，
   不能做毫秒级硬实时控制。
-- **脚本执行不是真沙箱。** 白名单能挡误伤，挡不住蓄意攻击；超时熔断只防死循环/重活拖垮采集，不做权限隔离。
+- **脚本执行仍不是真沙箱。** 白名单能挡误伤，挡不住蓄意攻击；Job Object 只限制内存/CPU/进程树，
+  不做权限或文件系统隔离，子进程与宿主同用户权限。超时熔断只防死循环/重活拖垮采集。
 - **TCP 是字节流，没有天然帧边界。** 默认靠 `gap_ms` 空闲断帧；设备连续发送不间歇时会粘帧。
   用 `framing.set` 配帧定界规则（帧头/长度/帧尾）可根治，或 `frames.inspect` 先探测结构；
   仍不行才在解析脚本里自己切。
@@ -419,7 +436,10 @@ core/bus.py        命令总线（命令表/风险分级/审计）+ 事件总线
 core/frames.py     帧模型、环形缓冲、断帧策略（gap + 规则双模式）
 core/framing.py    帧定界规则模型 + 内置协议模板
 core/serial_mgr.py 串口读写线程
-core/scripts.py    脚本引擎（加载/校验/回放/热重载/daemon 线程+超时熔断）
+core/scripts.py    脚本引擎（加载/校验/回放/热重载/超时熔断/隔离模式选择）
+core/script_job.py Windows Job Object 护栏（内存/CPU 硬上限 + 进程树清理 + 降级）
+core/script_process.py 宿主侧 Worker 代理（JSONL IPC / 超时 / 重建上限）
+core/script_worker.py  子进程入口（用户代码唯一执行点）
 core/net_mgr.py    TCP 客户端 / TCP 服务端 / UDP，与串口同样的 open/write/status 契约
 core/macros.py     扩展命令集存储（profiles/commands/*.json）
 core/app.py        装配层 + 69 条命令实现
@@ -449,6 +469,7 @@ tests/check_modbus_bound.py  Modbus 半包缓冲有界与超时验证
 tests/check_security_bind.py  RPC 短读防护与非回环强制鉴权验证
 tests/check_script_worker.py  脚本 Worker 进程基础设施验证（Phase 1）
 tests/check_script_isolation.py  脚本进程隔离业务路径验证（Phase 2）
+tests/check_script_job.py  Windows Job Object 内存/CPU/进程树硬限制验证
 tests/stress_modbus.py  Modbus 规模压力（随机帧/碰撞/持续噪声）
 tests/stress_proto.py   TCP 粘包半包 / 并发 Query / RPC / 导入回滚 规模压力
 tests/demo_agent_control.py  外部 Agent 控制全流程演示

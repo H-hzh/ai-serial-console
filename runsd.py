@@ -17,6 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core.app import App  # noqa: E402
+from core.script_job import JobLimits  # noqa: E402
 
 DEMO_SCRIPT = '''"""示例解析脚本：按 EF EF 帧头解析。
 
@@ -485,12 +486,26 @@ def main() -> int:
     parser.add_argument("--script-isolation", choices=("process", "thread"), default=None,
                         help="脚本执行隔离模式：process（默认，独立子进程）/ thread（回退兼容，宿主线程内执行）。"
                              "也可用 SERIAL_SCRIPT_ISOLATION 环境变量；显式参数优先")
+    parser.add_argument("--script-memory-mb", type=int, default=None,
+                        help="每个脚本 Worker 的 Job Object 内存上限（MB，默认 512；0=禁用）。"
+                             "也可用 SERIAL_SCRIPT_JOB_MEMORY_MB")
+    parser.add_argument("--script-cpu-percent", type=int, default=None,
+                        help="每个脚本 Worker 的 CPU 硬上限百分比（1~100，默认 25；0=禁用）。"
+                             "也可用 SERIAL_SCRIPT_JOB_CPU_PERCENT")
+    parser.add_argument("--script-job-required", action="store_true", default=None,
+                        help="严格模式：OS 级护栏不可用时拒绝启动脚本 Worker，而不是降级运行。"
+                             "也可用 SERIAL_SCRIPT_JOB_REQUIRED=1")
     args = parser.parse_args()
 
     if args.selftest:
         return selftest()
 
-    app = App(isolation=args.script_isolation)
+    app = App(
+        isolation=args.script_isolation,
+        job_limits=JobLimits.resolve(memory_mb=args.script_memory_mb,
+                                     cpu_percent=args.script_cpu_percent,
+                                     required=args.script_job_required),
+    )
     ensure_demo_script(app)
 
     if not args.no_mcp:

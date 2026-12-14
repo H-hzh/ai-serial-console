@@ -5,8 +5,10 @@
 - 按需启动：没有激活脚本时不创建子进程。
 - 单请求单 request_id；响应 id / cmd 不匹配即判定 Worker 故障。
 - 读 stdout 用独立 daemon 线程 + queue，跨平台可靠（Windows 的 select 不能用于管道）。
-- 超时 kill 整个进程，避免 C 扩展死循环卡住 GUI；kill 后进入 broken 态，
-  必须由上层显式 restart()（重建次数上限由上层控制）。
+- 超时终止整个 Job（Windows Job Object）或进程，避免 C 扩展死循环卡住 GUI；
+  kill 后进入 broken 态，必须由上层显式 restart()（重建次数上限由上层控制）。
+- Job Object 附带内存上限、CPU 硬上限与 KILL_ON_JOB_CLOSE；用户脚本派生的
+  孙进程一并清理。不可用时显式降级并在 health() 里写明原因。
 - atexit 兜底关闭，进程退出不留孤儿。
 """
 
@@ -22,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import script_protocol as proto
+from .script_job import JobError, JobLimits, NullJobGuard, create_job_guard
 
 
 class WorkerFault(RuntimeError):
@@ -45,11 +48,15 @@ class RemoteScriptError(RuntimeError):
 
 
 class ProcessWorker:
-    def __init__(self, root_dir: Path, timeout_ms: int = 500) -> None:
+    def __init__(self, root_dir: Path, timeout_ms: int = 500,
+                 limits: JobLimits | None = None) -> None:
         self.root = Path(root_dir).resolve()
         self.timeout_s = max(0.05, timeout_ms / 1000.0)
+        self.limits = (limits or JobLimits.from_env()).normalized()
         self.rebuilds = 0
         self._proc: subprocess.Popen[str] | None = None
+        self._job: Any = None
+        self._limit_error: str | None = None
         self._queue: queue.Queue[dict] = queue.Queue()
         self._next_id = 1
         self._broken: str | None = None
@@ -66,8 +73,14 @@ class ProcessWorker:
         return self._broken
 
     def health(self) -> dict:
+        job = self._job.describe() if self._job is not None else None
+        if job is not None and self._limit_error:
+            job = dict(job)
+            job["reason"] = self._limit_error
+            job["status"] = "degraded"
         return {"pid": self.pid, "broken": self._broken, "rebuilds": self.rebuilds,
-                "running": self._proc is not None and self._proc.poll() is None}
+                "running": self._proc is not None and self._proc.poll() is None,
+                "job": job}
 
     # ---------- 生命周期 ----------
     def start(self) -> None:
@@ -76,11 +89,34 @@ class ProcessWorker:
                 return
             self._stop_proc()
             cmd = [sys.executable, "-m", "core.script_worker"]
-            self._proc = subprocess.Popen(
+            proc = subprocess.Popen(
                 cmd, cwd=str(self.root),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=None,
                 text=True, encoding="utf-8", bufsize=1,
             )
+            self._proc = proc
+            guard: Any = None
+            try:
+                guard = create_job_guard(self.limits)
+                guard.assign(proc)
+            except JobError as exc:
+                # strict 模式拒绝裸跑；兼容模式降级为无 OS 护栏，
+                # 进程继续工作并在 health() 里显式写明原因。
+                if guard is not None:
+                    guard.close()
+                if self.limits.required:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=0.4)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                    self._proc = None
+                    raise
+                self._job = NullJobGuard(self.limits, f"Job 关联失败: {exc}")
+                self._limit_error = f"Job 关联失败: {exc}"
+            else:
+                self._job = guard
+                self._limit_error = None
             self._queue = queue.Queue()
             self._broken = None
             threading.Thread(target=self._reader,
@@ -185,23 +221,30 @@ class ProcessWorker:
         self._stop_proc()
 
     def _stop_proc(self) -> None:
-        proc = self._proc
-        self._proc = None
-        if proc is None:
-            return
-        if proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=0.4)
-            except subprocess.TimeoutExpired:
+        proc, job = self._proc, self._job
+        self._proc, self._job = None, None
+        try:
+            if job is not None:
+                job.terminate()          # 连同孙进程一起终止
+            if proc is None:
+                return
+            if proc.poll() is None:
                 try:
-                    proc.kill()
+                    proc.terminate()
                 except OSError:
                     pass
                 try:
                     proc.wait(timeout=0.4)
                 except subprocess.TimeoutExpired:
-                    pass
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(timeout=0.4)
+                    except subprocess.TimeoutExpired:
+                        pass
+        finally:
+            if job is not None:
+                # KILL_ON_JOB_CLOSE：关闭句柄兜底清理任何残留后代。
+                job.close()

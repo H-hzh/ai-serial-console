@@ -30,6 +30,11 @@
 
 进程隔离隔离的是**崩溃与普通资源故障**，不是完整沙箱：子进程与宿主同用户权限。
 受限 builtins 与禁 import 仍保留，作为纵深防御。
+
+Windows 上 process 模式还会给每个 Worker 套一个 Job Object：内存上限
+（默认 512MB）、CPU 硬上限（默认 25%）、KILL_ON_JOB_CLOSE 与超时终止整棵树。
+限制不可用时不阻断功能，只在 ``script.state`` 的 ``worker.job`` 里标注降级原因；
+需要"没护栏就不跑"时用 ``--script-job-required``。
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from .script_job import JobLimits
 from .script_process import (
     ProcessWorker,
     RemoteScriptError,
@@ -298,8 +304,9 @@ class _ProcessExecutor:
 
     isolation = "process"
 
-    def __init__(self, root_dir: Path, timeout_ms: int) -> None:
-        self._w = ProcessWorker(root_dir, timeout_ms=timeout_ms)
+    def __init__(self, root_dir: Path, timeout_ms: int,
+                 job_limits: JobLimits | None = None) -> None:
+        self._w = ProcessWorker(root_dir, timeout_ms=timeout_ms, limits=job_limits)
         self._caps = _empty_caps()
         self._code = ""
         self._timeout_ms = timeout_ms
@@ -340,8 +347,10 @@ class _ProcessExecutor:
 
 
 class ScriptEngine:
-    def __init__(self, script_dir: Path, isolation: str | None = None) -> None:
+    def __init__(self, script_dir: Path, isolation: str | None = None,
+                 job_limits: JobLimits | None = None) -> None:
         self.dir = Path(script_dir)
+        self.job_limits = (job_limits or JobLimits.from_env()).normalized()
         self.dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         mode = isolation or os.environ.get("SERIAL_SCRIPT_ISOLATION", "process")
@@ -604,7 +613,7 @@ class ScriptEngine:
         if self.isolation == "process":
             # core/scripts.py 的上级即项目根，保证 `-m core.script_worker` 可导入
             root = Path(__file__).resolve().parent.parent
-            return _ProcessExecutor(root, self.timeout_ms)
+            return _ProcessExecutor(root, self.timeout_ms, self.job_limits)
         return _ThreadExecutor(self.timeout_ms / 1000.0)
 
     def _close_executor(self) -> None:

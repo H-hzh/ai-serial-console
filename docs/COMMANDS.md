@@ -268,11 +268,11 @@ _无参数_
 
 ### `script.state`
 
-当前脚本状态：激活项、解析帧数、错误数、超时次数与最近一次错误
+当前脚本状态：激活项、解析帧数、错误数、超时次数、隔离模式，以及 Worker 的 OS 级资源护栏（Windows Job Object）状态
 
 _无参数_
 
-返回：{active, errors, last_error, frames_parsed, timeouts, timeout_ms}
+返回：{active, errors, last_error, frames_parsed, timeouts, timeout_ms, isolation, worker{pid, broken, rebuilds, running, job}}
 
 ### `script.validate`
 

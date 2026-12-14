@@ -21,6 +21,7 @@ from .framing import TEMPLATES as FRAMING_TEMPLATES, make_rule
 from .frames import Frame, FrameBuffer, FramingPolicy
 from .macros import DEFAULT_SET, MacroItem, MacroStore
 from .net_mgr import NetManager, local_ipv4_addresses
+from .script_job import JobLimits
 from .scripts import ScriptEngine, check_loop_risk, safe_script_path
 from .serial_mgr import SerialManager
 from .session import CODECS, Session
@@ -138,9 +139,11 @@ def _extract_hex_lines(path: Path) -> list[str]:
 
 
 class App:
-    def __init__(self, isolation: str | None = None) -> None:
+    def __init__(self, isolation: str | None = None,
+                 job_limits: JobLimits | None = None) -> None:
         # None = 由 ScriptEngine 按 SERIAL_SCRIPT_ISOLATION 决定（默认 process）
         self.script_isolation = isolation
+        self.script_job_limits = (job_limits or JobLimits.from_env()).normalized()
         self.bus = CommandBus()
         self.events = EventBus()
         self.macros = MacroStore(MACRO_DIR)
@@ -168,7 +171,8 @@ class App:
     def _new_session(self, name: str) -> Session:
         return Session(name, SCRIPT_DIR, on_frame=self._on_frame_for,
                        on_event=self._on_event, capacity=self.buffer_capacity,
-                       isolation=self.script_isolation)
+                       isolation=self.script_isolation,
+                       job_limits=self.script_job_limits)
 
     @property
     def session(self) -> Session:
@@ -392,8 +396,8 @@ class App:
         r(Command("script.delete", "删除解析脚本文件", "dangerous", self.cmd_script_delete, params={
                       "name": {"type": "string", "desc": "脚本名", "required": True}},
                   returns="{deleted}"))
-        r(Command("script.state", "当前脚本状态：激活项、解析帧数、错误数、超时次数与最近一次错误", "readonly",
-                  self.cmd_script_state, returns="{active, errors, last_error, frames_parsed, timeouts, timeout_ms}"))
+        r(Command("script.state", "当前脚本状态：激活项、解析帧数、错误数、超时次数、隔离模式，以及 Worker 的 OS 级资源护栏（Windows Job Object）状态", "readonly",
+                  self.cmd_script_state, returns="{active, errors, last_error, frames_parsed, timeouts, timeout_ms, isolation, worker{pid, broken, rebuilds, running, job}}"))
         r(Command("script.timeout", "设置单帧解析超时与自动停用阈值。防死循环脚本卡死收帧；连续超时达阈值会停用脚本", "write",
                   self.cmd_script_timeout, params={
                       "timeout_ms": {"type": "integer", "desc": "单帧超时毫秒，50~5000", "default": 500},

@@ -13,6 +13,7 @@ from typing import Callable
 
 from .frames import FrameBuffer
 from .net_mgr import NetManager
+from .script_job import JobLimits
 from .scripts import ScriptEngine
 from .serial_mgr import SerialManager
 
@@ -23,10 +24,12 @@ class Session:
     def __init__(self, name: str, script_dir: Path,
                  on_frame: Callable[[str, bytes, str], None],
                  on_event: Callable[[dict], None], capacity: int = 2000,
-                 isolation: str | None = None) -> None:
+                 isolation: str | None = None,
+                 job_limits: JobLimits | None = None) -> None:
         self.name = name
         self.buffer = FrameBuffer(capacity=capacity)
-        self.scripts = ScriptEngine(script_dir, isolation=isolation)
+        self.scripts = ScriptEngine(script_dir, isolation=isolation,
+                                    job_limits=job_limits)
         self.codec = "utf-8"
         self.serial = SerialManager(
             on_frame=lambda raw: on_frame(self.name, raw, ""),
