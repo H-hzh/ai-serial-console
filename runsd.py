@@ -482,12 +482,15 @@ def main() -> int:
                         help="显式允许 HTTP 端点的危险命令（默认禁用；也可用 SERIAL_RPC_ALLOW_DANGEROUS=1）")
     parser.add_argument("--rpc-no-danger", action="store_true",
                         help="兼容旧参数；危险命令现在默认已禁用，此开关可显式强制关闭")
+    parser.add_argument("--script-isolation", choices=("process", "thread"), default=None,
+                        help="脚本执行隔离模式：process（默认，独立子进程）/ thread（回退兼容，宿主线程内执行）。"
+                             "也可用 SERIAL_SCRIPT_ISOLATION 环境变量；显式参数优先")
     args = parser.parse_args()
 
     if args.selftest:
         return selftest()
 
-    app = App()
+    app = App(isolation=args.script_isolation)
     ensure_demo_script(app)
 
     if not args.no_mcp:

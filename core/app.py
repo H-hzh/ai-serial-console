@@ -138,7 +138,9 @@ def _extract_hex_lines(path: Path) -> list[str]:
 
 
 class App:
-    def __init__(self) -> None:
+    def __init__(self, isolation: str | None = None) -> None:
+        # None = 由 ScriptEngine 按 SERIAL_SCRIPT_ISOLATION 决定（默认 process）
+        self.script_isolation = isolation
         self.bus = CommandBus()
         self.events = EventBus()
         self.macros = MacroStore(MACRO_DIR)
@@ -165,7 +167,8 @@ class App:
     # ---------- 会话 ----------
     def _new_session(self, name: str) -> Session:
         return Session(name, SCRIPT_DIR, on_frame=self._on_frame_for,
-                       on_event=self._on_event, capacity=self.buffer_capacity)
+                       on_event=self._on_event, capacity=self.buffer_capacity,
+                       isolation=self.script_isolation)
 
     @property
     def session(self) -> Session:

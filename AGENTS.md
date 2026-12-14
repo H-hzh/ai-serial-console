@@ -269,10 +269,18 @@ rpc.py call script.create '{"name":"dev_a","code":"def parse(raw):\n    ..."}'
 
 **软约束**：单帧内快速返回（毫秒级），不要 sleep、不要做重活，否则拖慢收帧。
 
-**执行保护**：脚本在 daemon 线程里跑，单帧默认 500ms 超时（`script.timeout` 可调），
-逐行计时到点抛异常中断；连续超时 3 次自动停用该脚本。`while True` 无出口在
-`script.create/activate` 时会给 warnings。超时帧的 `fields.__error__` 会写明原因，
-采集不会中断。`script.state` 看 `timeouts` / `last_error`。
+**执行保护（默认 process）**：主进程只做读源码/大小/`compile()` 语法检查，**不执行用户脚本**。
+`LOAD/PARSE/RENDER/RENDER_HTML` 全在子进程跑；`script.validate` 用临时 Worker 回放，
+不污染已激活脚本。单帧默认 500ms 超时（`script.timeout` 可调），超时 kill 子进程；
+连续超时 3 次自动停用；Worker 崩溃最多重建一次并重新 LOAD，再失败则安全停用且只影响本会话。
+`while True` 无出口在 `script.create/activate` 时给 warnings。超时帧 `fields.__error__`
+写明原因，采集不中断。`script.state` 看 `timeouts` / `last_error` / `isolation` / `worker`。
+
+模式切换：`python runsd.py --serve --script-isolation thread`（或 `SERIAL_SCRIPT_ISOLATION=thread`）。
+`thread` 是高频回退模式，仍在宿主 `exec()` 用户代码、只有 `settrace` 超时保护，
+**不提供故障隔离**；显式命令行参数优先于环境变量。进程隔离不是完整沙箱——
+子进程与宿主同用户权限，受限 builtins/禁 import 仍是纵深防御。
+OS 级资源硬限制（Job Object 内存/CPU、子进程树清理）未实现，属后续加固阶段。
 
 ```python
 def parse(raw: bytes) -> dict | None:
@@ -517,6 +525,7 @@ tests/check_modbus_direction.py  Modbus 方向参数 + CRC 碰撞消歧 + 随机
 tests/check_modbus_bound.py  Modbus 半包缓冲有界：噪声裁剪 + 半包超时 + 统计 + 噪声中合法帧（10 项）
 tests/check_security_bind.py  RPC 短读防护（提前断开不执行命令）+ 非回环强制 token + 显式逃生开关（7 项）
 tests/check_script_worker.py  脚本 Worker 进程基础设施 Phase 1：JSONL 边界 + 子进程执行 + 超时 kill + 崩溃/协议错 + 重建 + 无孤儿（30 项）。仅测新增三层，未接入 ScriptEngine
+tests/check_script_isolation.py  进程隔离 Phase 2：主进程零 exec + validate 临时 Worker 隔离 + render/render_html 死循环不阻塞 + 崩溃跨会话隔离 + 重建上限 + 无孤儿 + 热重载清状态 + P50/P95/P99（24 项）
 tests/stress_modbus.py  Modbus 规模压力：随机帧 + CRC 碰撞 1 万组（FULL=10 万）+ 持续噪声缓冲有界。单独跑，不进默认 check_*
 tests/stress_proto.py  TCP 粘包/半包 1 万组 + Query 并发 1000 + RPC 非法 1000 + 导入回滚 100（FULL 各 3 倍）。单独跑
 tests/demo_agent_control.py  外部 Agent 控制全流程演示（可当接入模板）
@@ -546,7 +555,8 @@ python tests/check_import_atomic.py    # 配置导入原子化与回滚 16 项
 python tests/check_modbus_direction.py # Modbus 方向参数与 CRC 碰撞 21 项
 python tests/check_modbus_bound.py    # Modbus 半包缓冲有界 / 超时 / 统计 10 项
 python tests/check_security_bind.py   # RPC 短读防护 / 非回环强制 token 7 项
-python tests/check_script_worker.py   # 脚本 Worker 进程基础设施 Phase 1 30 项（尚未接入业务路径）
+python tests/check_script_worker.py   # 脚本 Worker 进程基础设施 Phase 1 30 项（独立三层）
+python tests/check_script_isolation.py # 脚本进程隔离 Phase 2 24 项（业务路径）
 python tools/gen_docs.py --check  # 文档与命令表一致
 
 # 规模压力（耗时较长，按需单独跑，不进上面的默认清单）

@@ -22,10 +22,11 @@ CODECS = ["utf-8", "gbk", "gb18030", "big5", "shift_jis", "latin-1"]
 class Session:
     def __init__(self, name: str, script_dir: Path,
                  on_frame: Callable[[str, bytes, str], None],
-                 on_event: Callable[[dict], None], capacity: int = 2000) -> None:
+                 on_event: Callable[[dict], None], capacity: int = 2000,
+                 isolation: str | None = None) -> None:
         self.name = name
         self.buffer = FrameBuffer(capacity=capacity)
-        self.scripts = ScriptEngine(script_dir)
+        self.scripts = ScriptEngine(script_dir, isolation=isolation)
         self.codec = "utf-8"
         self.serial = SerialManager(
             on_frame=lambda raw: on_frame(self.name, raw, ""),

@@ -85,8 +85,18 @@ def main() -> int:
             elif cmd == "RENDER":
                 if not caps.get("render"):
                     raise ValueError("脚本没有 render()")
+                import inspect
                 raw = bytes.fromhex(req["raw"])
-                value = str(namespace["render"](req.get("fields"), raw))
+                fn = namespace["render"]
+                # 契约是 render(fields)；兼容历史双参数 render(fields, raw)。
+                try:
+                    positional = [p for p in inspect.signature(fn).parameters.values()
+                                  if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+                    two_args = len(positional) >= 2
+                except (TypeError, ValueError):  # 内建函数等取不到签名时按契约单参数
+                    two_args = False
+                value = str(fn(req.get("fields"), raw) if two_args
+                            else fn(req.get("fields")))
             elif cmd == "RENDER_HTML":
                 if not caps.get("render_html"):
                     value = None
