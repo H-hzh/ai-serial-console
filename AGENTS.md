@@ -551,6 +551,9 @@ tests/check_script_worker.py  脚本 Worker 进程基础设施 Phase 1：JSONL �
 tests/check_script_isolation.py  进程隔离 Phase 2：主进程零 exec + validate 临时 Worker 隔离 + render/render_html 死循环不阻塞 + 崩溃跨会话隔离 + 重建上限 + 无孤儿 + 热重载清状态 + P50/P95/P99（24 项）
 tests/check_script_job.py  Windows Job Object 加固：回读/实测 + 孙进程清理（闸门去竞态）+ strict 故障注入 + 生命周期清理 + 配置透传（44 项）
 tests/check_ipc_bounds.py  IPC 有界行读取：超长行读阶段阻断 + Worker 拒绝 + 宿主标记协议故障（6 项）
+tests/check_net_init.py  NetManager 初始化：首次 link.connect(TCP/UDP) 不预置 framing 成功 + open 前 framing_status 不抛 + 既有路径不破坏（8 项）
+tests/check_agent_choices.py  AI 异常响应：空/非列表 choices + 缺 message 转结构化 error，正常 reply 不变（5 项）
+tests/check_mcp_snapshot.py  MCP snapshot：命令失败返回结构化错误而非 KeyError，正常路径不变（5 项）
 tests/stress_modbus.py  Modbus 规模压力：随机帧 + CRC 碰撞 1 万组（FULL=10 万）+ 持续噪声缓冲有界。单独跑，不进默认 check_*
 tests/stress_proto.py  TCP 粘包/半包 1 万组 + Query 并发 1000 + RPC 非法 1000 + 导入回滚 100（FULL 各 3 倍）。单独跑
 tests/demo_agent_control.py  外部 Agent 控制全流程演示（可当接入模板）
@@ -584,6 +587,9 @@ python tests/check_script_worker.py   # 脚本 Worker 进程基础设施 Phase 1
 python tests/check_script_isolation.py # 脚本进程隔离 Phase 2 24 项（业务路径）
 python tests/check_script_job.py       # Windows Job Object 内存/CPU/进程树 44 项
 python tests/check_ipc_bounds.py       # IPC 有界行读取 6 项
+python tests/check_net_init.py         # NetManager 首次连接初始化 8 项
+python tests/check_agent_choices.py    # AI 异常 choices 响应防护 5 项
+python tests/check_mcp_snapshot.py     # MCP snapshot 失败解包防护 5 项
 python tools/gen_docs.py --check  # 文档与命令表一致
 
 # 规模压力（耗时较长，按需单独跑，不进上面的默认清单）

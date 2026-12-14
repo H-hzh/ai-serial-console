@@ -128,6 +128,11 @@ class NetManager:
         self._listener: socket.socket | None = None
         self._udp: socket.socket | None = None
         self._udp_peer: tuple | None = None
+        # 必须在 __init__ 建立：open() 会读 self._framing_rules / self.gap_ms。
+        # 曾误把这两行写在 _make_udp_policy() 的 return 之后（死代码），
+        # 导致首次 link.connect 不先 framing.set 就 AttributeError。
+        self.gap_ms = GAP_DEFAULT_MS
+        self._framing_rules: list = []
         self._udp_policy = self._make_udp_policy()
         self._running = threading.Event()
         self._accept_thread: threading.Thread | None = None
@@ -141,8 +146,6 @@ class NetManager:
             self._on_event({"type": "framing_drop", "reason": reason,
                             "bytes": nbytes, "link": "udp"})
         return FramingPolicy(gap_ms=gap_ms, rules=rules, on_drop=on_drop)
-        self.gap_ms = GAP_DEFAULT_MS
-        self._framing_rules: list = []
 
     # ---------- 状态 ----------
     @property

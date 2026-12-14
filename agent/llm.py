@@ -107,7 +107,20 @@ class AgentLoop:
                                    rounds=round_no - 1,
                                    elapsed_ms=int((time.time() - started) * 1000))
 
-            msg = resp.choices[0].message
+            # 限流 / 内容审查 / 异常响应可能返回空 choices 或非列表，
+            # 直接 choices[0] 会 IndexError/TypeError。这里转成结构化错误回报。
+            choices = getattr(resp, "choices", None)
+            if not isinstance(choices, list) or not choices:
+                self.on_event({"type": "ai_error", "message": "模型返回空 choices"})
+                return AgentResult(error="模型返回空响应（choices 为空），请稍后重试或换模型",
+                                   rounds=round_no - 1,
+                                   elapsed_ms=int((time.time() - started) * 1000))
+            msg = getattr(choices[0], "message", None)
+            if msg is None:
+                self.on_event({"type": "ai_error", "message": "模型响应缺少 message"})
+                return AgentResult(error="模型响应缺少 message 字段",
+                                   rounds=round_no - 1,
+                                   elapsed_ms=int((time.time() - started) * 1000))
             tool_calls = getattr(msg, "tool_calls", None)
             if not tool_calls:
                 text = msg.content or ""

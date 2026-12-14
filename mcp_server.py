@@ -40,10 +40,19 @@ def build(app: App):
     @mcp.tool()
     def serial_snapshot(frames: int = 10) -> str:
         """一次性拿到当前状态和最近若干帧，作为观察起点。"""
-        payload = {
-            "status": app.bus.call("app.status", {}, source="mcp")["result"],
-            "frames": app.bus.call("frames.tail", {"n": frames}, source="mcp")["result"],
-        }
+        # bus.call 失败时返回的是 {ok:false, error}，没有 "result" 键；
+        # 直接 [result] 解包会 KeyError 崩掉 MCP 工具，外部 Agent 拿不到结构化错误。
+        payload: dict[str, Any] = {"ok": True}
+        for key, command, args in (
+            ("status", "app.status", {}),
+            ("frames", "frames.tail", {"n": frames}),
+        ):
+            result = app.bus.call(command, args, source="mcp")
+            if not result.get("ok"):
+                payload = {"ok": False, "error": f"{command} 失败: {result.get('error', '')}",
+                           "failed_command": command}
+                break
+            payload[key] = result["result"]
         return json.dumps(payload, ensure_ascii=False)
 
     return mcp

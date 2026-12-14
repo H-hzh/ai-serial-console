@@ -407,6 +407,9 @@ python runsd.py --serve --script-isolation thread   # 回退到宿主线程（�
 | `tests/check_script_isolation.py` | 进程隔离 Phase 2 业务路径：主进程零 exec + validate 临时 Worker + render 死循环不阻塞 + 跨会话崩溃隔离 + 重建上限 + 热重载 + P50/P95/P99（24 项） |
 | `tests/check_script_job.py` | Windows Job Object 硬限制：内存/CPU 回读与实测 + 孙进程随 Job 清理（闸门消除启动竞态）+ strict 故障注入 + 降级状态 + 生命周期清理 + 配置透传（44 项） |
 | `tests/check_ipc_bounds.py` | IPC 有界行读取：超长行读阶段阻断（只消费 limit+1 字符）+ Worker 回 INVALID 并退出 + 宿主读线程标记协议故障（6 项） |
+| `tests/check_net_init.py` | NetManager 初始化：首次 link.connect(TCP/UDP) 不预置 framing 也成功 + open 前 framing_status 不抛 + 既有 framing.set 路径不破坏（8 项） |
+| `tests/check_agent_choices.py` | AI 异常响应：空/非列表 choices 与缺 message 转结构化 error + 正常 reply 不受影响（5 项） |
+| `tests/check_mcp_snapshot.py` | MCP snapshot：命令失败时返回结构化错误而非 KeyError + 正常路径不变（5 项） |
 | `tests/stress_modbus.py` | 规模压力（单独跑）：Modbus 随机帧 + CRC 碰撞 1 万组（`STRESS_FULL=1` 为 10 万）+ 持续噪声缓冲有界 |
 | `tests/stress_proto.py` | 规模压力（单独跑）：TCP 粘包/半包 1 万组 + 并发 Query/RPC 各 1000 + 导入回滚 100（`STRESS_FULL=1` 各 3 倍） |
 | `tests/demo_agent_control.py` | 外部 Agent 经 HTTP 走完"观察 → 写脚本 → 回放 → 激活 → 读字段"全流程 |
@@ -480,6 +483,9 @@ tests/check_script_worker.py  脚本 Worker 进程基础设施验证（Phase 1�
 tests/check_script_isolation.py  脚本进程隔离业务路径验证（Phase 2）
 tests/check_script_job.py  Windows Job Object 内存/CPU/进程树硬限制验证
 tests/check_ipc_bounds.py  IPC 有界行读取验证
+tests/check_net_init.py  NetManager 首次连接属性初始化验证
+tests/check_agent_choices.py  AI 异常 choices 响应防护验证
+tests/check_mcp_snapshot.py  MCP snapshot 失败解包防护验证
 tests/stress_modbus.py  Modbus 规模压力（随机帧/碰撞/持续噪声）
 tests/stress_proto.py   TCP 粘包半包 / 并发 Query / RPC / 导入回滚 规模压力
 tests/demo_agent_control.py  外部 Agent 控制全流程演示
