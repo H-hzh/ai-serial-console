@@ -489,6 +489,14 @@ class ScriptEngine:
             self._clear_active()
         return {"active": None}
 
+    def close(self) -> None:
+        """幂等释放脚本 Worker 及 Job 句柄；供 Session/App 统一退出时调用。
+
+        与 deactivate 的区别：这里明确是生命周期终点，调用后引擎不再加载脚本。
+        """
+        with self._lock:
+            self._clear_active()
+
     @property
     def active(self) -> str | None:
         return self._active_name

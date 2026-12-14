@@ -464,6 +464,7 @@ def selftest() -> int:
           f"{len(tools)} 个工具, 危险命令已过滤")
 
     check("审计日志有记录", len(app.bus.audit(50)) >= 5)
+    app.close()
     print("\n结论：" + ("全部通过" if ok else "存在失败项"))
     return 0 if ok else 1
 
@@ -531,6 +532,8 @@ def main() -> int:
         except KeyboardInterrupt:
             print()
             return 0
+        finally:
+            app.close()
 
     if args.cli:
         try:
@@ -538,6 +541,7 @@ def main() -> int:
         finally:
             if app.serial.is_open:
                 app.bus.call("port.close", {}, allow_dangerous=True)
+            app.close()
 
     from PySide6.QtWidgets import QApplication
     from ui.main_window import MainWindow
@@ -550,7 +554,10 @@ def main() -> int:
     qt.setFont(QFont("Microsoft YaHei", 9))
     window = MainWindow(app)
     window.show()
-    return qt.exec()
+    try:
+        return qt.exec()
+    finally:
+        app.close()
 
 
 if __name__ == "__main__":

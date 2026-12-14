@@ -165,6 +165,7 @@ class App:
         self._loop_round = 0
         self._loop_last_error: str | None = None
         self.started_at = time.time()
+        self._closed = False
         self._register_commands()
 
     # ---------- 会话 ----------
@@ -1721,3 +1722,25 @@ class App:
         """由 UI 定时器或 CLI 循环调用：所有会话的脚本都做热重载。"""
         for sess in self.sessions.values():
             sess.scripts.reload_if_changed()
+
+    def close(self) -> None:
+        """统一退出清理（幂等）：停定时器/宏循环，断开所有会话，释放脚本 Worker。
+
+        进程退出不能只依赖 atexit：GUI 关窗、CLI 退出、服务收到 Ctrl+C 都应
+        走这里，否则多会话的 Worker 与 Job 句柄可能残留。
+        """
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        self._timer_stop.set()
+        self._loop_stop.set()
+        for thread in (self._timer_thread, self._loop_thread):
+            if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+                try:
+                    thread.join(timeout=1.0)
+                except RuntimeError:     # pragma: no cover - 线程尚未启动
+                    pass
+        for sess in self.sessions.values():
+            sess.close()                 # 只断连接，保持 session.close 原有语义
+            sess.scripts.close()         # 显式释放 Worker + Job 句柄
+        self.events.publish({"type": "app", "event": "closed"})

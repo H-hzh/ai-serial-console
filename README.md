@@ -353,10 +353,18 @@ Worker 崩溃最多自动重建一次并重新 LOAD，再失败则安全停用�
 | CPU 硬上限 | 25% | `CPU_RATE_CONTROL_HARD_CAP`，Job 内所有进程共享配额 |
 | `KILL_ON_JOB_CLOSE` + `TerminateJobObject` | 常开 | 超时/kill/退出时连同脚本派生的孙进程一起清理 |
 
-护栏不可用时（非 Windows、老系统、宿主已在不兼容的 Job 中）默认**降级运行**，
-在 `script.state` 的 `worker.job` 里写明 `status=inactive` 和 `reason`；
-需要"没护栏就不跑"时加 `--script-job-required`。`worker.job` 同时回显实际生效的
-`memory_mb` / `cpu_percent` / `assigned` / `memory` / `cpu` 状态。
+`--script-job-required` 是**严格校验**：Job 创建、进程关联、以及每一项已启用的
+内存/CPU 限制都必须成功，任何一项失败就拒绝启动 Worker（不会把"Job 创建成功"
+当成"资源限制全部生效"）。非严格模式遇到部分限制失败会降级运行，
+`script.state` 的 `worker.job.status` 显示 `degraded`，`reason` 指明失败项；
+平台级不可用（非 Windows / 显式关闭限制）显示 `inactive`。`worker.job` 同时回显
+`memory_mb` / `cpu_percent` / `assigned` / `memory` / `cpu` 的实际状态。
+
+IPC 两侧都做**有界行读取**：`readline(MAX_MESSAGE_BYTES + 1)` 在读阶段就阻断超长行，
+不等 1MB+ 的整行进入内存再校验。Worker 收到超长请求回 `INVALID` 并以退出码 2 结束。
+`ProcessWorker.shutdown()` / `ScriptEngine.close()` 幂等且会注销 atexit 回调，
+`App.close()` 在 GUI 关窗、CLI 退出、`--serve` 收到 Ctrl+C 时统一释放全部会话的
+连接、Worker 和 Job 句柄。`session.close` 仍只断连接，不清空脚本状态。
 
 ```bash
 python runsd.py --serve                    # 默认 process，512MB / CPU 25% Job 护栏
@@ -397,7 +405,8 @@ python runsd.py --serve --script-isolation thread   # 回退到宿主线程（�
 | `tests/check_security_bind.py` | RPC 短读防护（提前断开不执行命令）+ 非回环强制 token + 显式逃生开关 + 回环兼容（7 项） |
 | `tests/check_script_worker.py` | 进程隔离 Phase 1 基础设施：JSONL 边界 + 子进程执行 + 超时 kill + 崩溃/协议错 + 重建 + 无孤儿（30 项，独立三层） |
 | `tests/check_script_isolation.py` | 进程隔离 Phase 2 业务路径：主进程零 exec + validate 临时 Worker + render 死循环不阻塞 + 跨会话崩溃隔离 + 重建上限 + 热重载 + P50/P95/P99（24 项） |
-| `tests/check_script_job.py` | Windows Job Object 硬限制：内存回读与超限分配失败 + CPU 硬上限实测（1% 配额下 1s 墙钟仅用 0.3~0.47s CPU）+ 孙进程随 Job 清理 + strict/降级 + 配置透传（31 项） |
+| `tests/check_script_job.py` | Windows Job Object 硬限制：内存/CPU 回读与实测 + 孙进程随 Job 清理（闸门消除启动竞态）+ strict 故障注入 + 降级状态 + 生命周期清理 + 配置透传（44 项） |
+| `tests/check_ipc_bounds.py` | IPC 有界行读取：超长行读阶段阻断（只消费 limit+1 字符）+ Worker 回 INVALID 并退出 + 宿主读线程标记协议故障（6 项） |
 | `tests/stress_modbus.py` | 规模压力（单独跑）：Modbus 随机帧 + CRC 碰撞 1 万组（`STRESS_FULL=1` 为 10 万）+ 持续噪声缓冲有界 |
 | `tests/stress_proto.py` | 规模压力（单独跑）：TCP 粘包/半包 1 万组 + 并发 Query/RPC 各 1000 + 导入回滚 100（`STRESS_FULL=1` 各 3 倍） |
 | `tests/demo_agent_control.py` | 外部 Agent 经 HTTP 走完"观察 → 写脚本 → 回放 → 激活 → 读字段"全流程 |
@@ -470,6 +479,7 @@ tests/check_security_bind.py  RPC 短读防护与非回环强制鉴权验证
 tests/check_script_worker.py  脚本 Worker 进程基础设施验证（Phase 1）
 tests/check_script_isolation.py  脚本进程隔离业务路径验证（Phase 2）
 tests/check_script_job.py  Windows Job Object 内存/CPU/进程树硬限制验证
+tests/check_ipc_bounds.py  IPC 有界行读取验证
 tests/stress_modbus.py  Modbus 规模压力（随机帧/碰撞/持续噪声）
 tests/stress_proto.py   TCP 粘包半包 / 并发 Query / RPC / 导入回滚 规模压力
 tests/demo_agent_control.py  外部 Agent 控制全流程演示

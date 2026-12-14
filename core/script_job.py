@@ -204,36 +204,56 @@ class WinJobGuard:
                                                ctypes.byref(base), ctypes.sizeof(base)):
             raise JobError(_err(self._k, "设置 KILL_ON_JOB_CLOSE"))
 
-        # 第二步：内存限制。失败只降级本项，不影响进程树清理。
-        if self.limits.memory_mb:
-            byte_limit = self.limits.memory_mb * 1024 * 1024
-            info = _ExtendedLimitInfo()
-            info.BasicLimitInformation.LimitFlags = (
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                | JOB_OBJECT_LIMIT_PROCESS_MEMORY
-                | JOB_OBJECT_LIMIT_JOB_MEMORY
-            )
-            info.ProcessMemoryLimit = byte_limit
-            info.JobMemoryLimit = byte_limit
-            if self._k.SetInformationJobObject(self._handle,
-                                               JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-                                               ctypes.byref(info), ctypes.sizeof(info)):
-                self._errors.pop("memory", None)
-            else:
-                self._errors["memory"] = _err(self._k, "设置内存上限")
+        self._apply_memory()
+        self._apply_cpu()
 
-        # 第三步：CPU 硬上限。CPU_RATE_CONTROL 是 notification 位，绝不能
-        # 写进 ExtendedLimitInformation.LimitFlags（0x40000 不在 0x7fff 内）。
-        if self.limits.cpu_percent:
-            cpu = _CpuRateControlInfo()
-            cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
-            cpu.CpuRate = self.limits.cpu_percent * 100
-            if self._k.SetInformationJobObject(self._handle,
-                                               JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
-                                               ctypes.byref(cpu), ctypes.sizeof(cpu)):
-                self._errors.pop("cpu", None)
-            else:
-                self._errors["cpu"] = _err(self._k, "设置 CPU 硬上限")
+        # strict 语义：只要有一项已启用的资源限制没生效，就不能算护栏就绪。
+        # 不能把"Job 创建成功"等同于"资源限制全部生效"。
+        if self.limits.required:
+            reason = self.degraded_reason
+            if reason:
+                raise JobError(f"strict 模式要求资源限制全部生效: {reason}")
+
+    def _apply_memory(self) -> None:
+        """设置内存上限；失败只记入 _errors，由 strict 校验决定是否拒绝。"""
+        if not self.limits.memory_mb:
+            return
+        byte_limit = self.limits.memory_mb * 1024 * 1024
+        info = _ExtendedLimitInfo()
+        info.BasicLimitInformation.LimitFlags = (
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            | JOB_OBJECT_LIMIT_JOB_MEMORY
+        )
+        info.ProcessMemoryLimit = byte_limit
+        info.JobMemoryLimit = byte_limit
+        if self._k.SetInformationJobObject(self._handle,
+                                           JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                                           ctypes.byref(info), ctypes.sizeof(info)):
+            self._errors.pop("memory", None)
+        else:
+            self._errors["memory"] = _err(self._k, "设置内存上限")
+
+    def _apply_cpu(self) -> None:
+        """设置 CPU 硬上限；CPU_RATE_CONTROL 是 notification 位，绝不能
+        写进 ExtendedLimitInformation.LimitFlags（0x40000 不在 0x7fff 内）。"""
+        if not self.limits.cpu_percent:
+            return
+        cpu = _CpuRateControlInfo()
+        cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+        cpu.CpuRate = self.limits.cpu_percent * 100
+        if self._k.SetInformationJobObject(self._handle,
+                                           JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION,
+                                           ctypes.byref(cpu), ctypes.sizeof(cpu)):
+            self._errors.pop("cpu", None)
+        else:
+            self._errors["cpu"] = _err(self._k, "设置 CPU 硬上限")
+
+    @property
+    def degraded_reason(self) -> str | None:
+        failed = [f"{key}: {value}" for key, value in self._errors.items()
+                  if key in ("memory", "cpu")]
+        return "; ".join(failed) if failed else None
 
     def assign(self, proc: Any) -> None:
         handle = getattr(proc, "_handle", None)
@@ -260,14 +280,18 @@ class WinJobGuard:
 
     def describe(self) -> dict:
         out = self.limits.describe()
+        status = "closed" if not self._handle else (
+            "degraded" if self.degraded_reason else "active")
         out.update({
             "platform": self.platform,
-            "status": "active" if self._handle else "closed",
+            "status": status,
             "kill_on_close": True,
             "assigned": self._assigned,
             "memory": self._errors.get("memory", "ok" if self.limits.memory_mb else "disabled"),
             "cpu": self._errors.get("cpu", "ok" if self.limits.cpu_percent else "disabled"),
         })
+        if self.degraded_reason:
+            out["reason"] = self.degraded_reason
         for key in ("terminate", "close"):
             if key in self._errors:
                 out[key] = self._errors[key]
@@ -280,6 +304,10 @@ class NullJobGuard:
     def __init__(self, limits: JobLimits, reason: str) -> None:
         self.limits = limits.normalized()
         self.reason = reason
+
+    @property
+    def degraded_reason(self) -> str:
+        return self.reason
 
     def assign(self, proc: Any) -> None:
         return None

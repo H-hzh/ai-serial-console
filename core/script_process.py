@@ -61,6 +61,7 @@ class ProcessWorker:
         self._next_id = 1
         self._broken: str | None = None
         self._lock = threading.RLock()
+        self._closed = False
         atexit.register(self.shutdown)
 
     # ---------- 状态 ----------
@@ -77,7 +78,8 @@ class ProcessWorker:
         if job is not None and self._limit_error:
             job = dict(job)
             job["reason"] = self._limit_error
-            job["status"] = "degraded"
+            if job.get("status") != "inactive":     # inactive 是平台/配置级降级，不改语义
+                job["status"] = "degraded"
         return {"pid": self.pid, "broken": self._broken, "rebuilds": self.rebuilds,
                 "running": self._proc is not None and self._proc.poll() is None,
                 "job": job}
@@ -85,6 +87,8 @@ class ProcessWorker:
     # ---------- 生命周期 ----------
     def start(self) -> None:
         with self._lock:
+            if self._closed:
+                raise WorkerFault("Worker 已关闭，不能再启动")
             if self._proc is not None and self._proc.poll() is None and not self._broken:
                 return
             self._stop_proc()
@@ -116,7 +120,9 @@ class ProcessWorker:
                 self._limit_error = f"Job 关联失败: {exc}"
             else:
                 self._job = guard
-                self._limit_error = None
+                # 部分限制失败时 guard 已标 degraded；同步到 health 顶层，
+                # 避免只看 status=running 误以为护栏完整。
+                self._limit_error = getattr(guard, "degraded_reason", None)
             self._queue = queue.Queue()
             self._broken = None
             threading.Thread(target=self._reader,
@@ -132,7 +138,15 @@ class ProcessWorker:
             self.start()
 
     def shutdown(self) -> None:
+        """幂等关闭；主动注销 atexit，避免 validate 等临时 Worker 累积回调。"""
         with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                atexit.unregister(self.shutdown)
+            except (AttributeError, ValueError):   # pragma: no cover - 老 Python 兜底
+                pass
             proc = self._proc
             if proc is not None and proc.poll() is None and not self._broken:
                 try:
@@ -203,13 +217,16 @@ class ProcessWorker:
     @staticmethod
     def _reader(stream: Any, out: queue.Queue[dict]) -> None:
         try:
-            for line in stream:
+            for line in proto.iter_lines(stream):
                 try:
                     out.put(proto.loads(line))
                 except proto.ProtocolError as exc:
                     out.put({"id": -1, "cmd": "INVALID", "ok": False,
                              "error": f"Worker 返回非法协议帧: {exc}"})
                     return
+        except proto.ProtocolError as exc:          # 超长行：读取阶段就阻断
+            out.put({"id": -1, "cmd": "INVALID", "ok": False,
+                     "error": f"Worker 返回超长协议帧: {exc}"})
         except (OSError, ValueError) as exc:
             out.put({"id": -1, "cmd": "EOF", "ok": False,
                      "error": f"读取 Worker 失败: {exc}"})

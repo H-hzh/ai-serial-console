@@ -280,7 +280,15 @@ rpc.py call script.create '{"name":"dev_a","code":"def parse(raw):\n    ..."}'
 **Windows Job Object（process 模式）**：每个 Worker 一个 Job，内存默认 512MB、
 CPU 硬上限默认 25%，`KILL_ON_JOB_CLOSE` + `TerminateJobObject` 在超时/kill/退出时
 连同孙进程一起清理。超限的分配在脚本里表现为 `MemoryError`。`worker.job.status=active`
-表示护栏生效；`inactive` 时读 `reason`。
+表示护栏全部生效；`degraded` 表示部分限制失败（读 `reason` 看失败项）；
+`inactive` 表示平台级不可用。`--script-job-required` 是严格校验：Job 创建、
+进程关联、每一项已启用的内存/CPU 限制都必须成功，否则拒绝启动 Worker。
+
+IPC 两侧都做有界行读取（`readline(MAX_MESSAGE_BYTES + 1)`），超长行在读阶段阻断；
+Worker 回 `INVALID` 并以退出码 2 结束。`ProcessWorker.shutdown()` /
+`ScriptEngine.close()` 幂等且注销 atexit 回调；退出统一走 `App.close()`（GUI 关窗、
+CLI 退出、`--serve` Ctrl+C 均已接入），释放所有会话的连接/Worker/Job 句柄。
+`session.close` 仍只断连接，不顺带停用脚本。
 
 ```bash
 python runsd.py --serve --script-memory-mb 256 --script-cpu-percent 10
@@ -541,7 +549,8 @@ tests/check_modbus_bound.py  Modbus 半包缓冲有界：噪声裁剪 + 半包�
 tests/check_security_bind.py  RPC 短读防护（提前断开不执行命令）+ 非回环强制 token + 显式逃生开关（7 项）
 tests/check_script_worker.py  脚本 Worker 进程基础设施 Phase 1：JSONL 边界 + 子进程执行 + 超时 kill + 崩溃/协议错 + 重建 + 无孤儿（30 项）。仅测新增三层，未接入 ScriptEngine
 tests/check_script_isolation.py  进程隔离 Phase 2：主进程零 exec + validate 临时 Worker 隔离 + render/render_html 死循环不阻塞 + 崩溃跨会话隔离 + 重建上限 + 无孤儿 + 热重载清状态 + P50/P95/P99（24 项）
-tests/check_script_job.py  Windows Job Object 加固：内存/CPU 回读 + 超限分配失败 + CPU 硬上限实测 + 孙进程清理 + strict/降级 + 配置透传（31 项）
+tests/check_script_job.py  Windows Job Object 加固：回读/实测 + 孙进程清理（闸门去竞态）+ strict 故障注入 + 生命周期清理 + 配置透传（44 项）
+tests/check_ipc_bounds.py  IPC 有界行读取：超长行读阶段阻断 + Worker 拒绝 + 宿主标记协议故障（6 项）
 tests/stress_modbus.py  Modbus 规模压力：随机帧 + CRC 碰撞 1 万组（FULL=10 万）+ 持续噪声缓冲有界。单独跑，不进默认 check_*
 tests/stress_proto.py  TCP 粘包/半包 1 万组 + Query 并发 1000 + RPC 非法 1000 + 导入回滚 100（FULL 各 3 倍）。单独跑
 tests/demo_agent_control.py  外部 Agent 控制全流程演示（可当接入模板）
@@ -573,7 +582,8 @@ python tests/check_modbus_bound.py    # Modbus 半包缓冲有界 / 超时 / 统
 python tests/check_security_bind.py   # RPC 短读防护 / 非回环强制 token 7 项
 python tests/check_script_worker.py   # 脚本 Worker 进程基础设施 Phase 1 30 项（独立三层）
 python tests/check_script_isolation.py # 脚本进程隔离 Phase 2 24 项（业务路径）
-python tests/check_script_job.py       # Windows Job Object 内存/CPU/进程树 31 项
+python tests/check_script_job.py       # Windows Job Object 内存/CPU/进程树 44 项
+python tests/check_ipc_bounds.py       # IPC 有界行读取 6 项
 python tools/gen_docs.py --check  # 文档与命令表一致
 
 # 规模压力（耗时较长，按需单独跑，不进上面的默认清单）

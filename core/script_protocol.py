@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Any
+from typing import Any, Iterator
 
 MAX_MESSAGE_BYTES = 1_000_000     # 单条 JSON 消息上限（含请求与响应）
 MAX_SOURCE_BYTES = 512_000        # 脚本源码上限
@@ -153,3 +153,19 @@ def loads(line: str) -> dict:
     if not isinstance(cmd, str) or not cmd:
         raise ProtocolError("IPC 消息缺少 cmd")
     return value
+
+
+def iter_lines(stream: Any, limit: int = MAX_MESSAGE_BYTES) -> Iterator[str]:
+    """有界行读取：在读取阶段就截断超长行，避免整行先进内存再校验。
+
+    ``loads()`` 的 1MB 检查是解码后的第二道防线；这里是第一道。文本流的
+    ``readline(size)`` 以字符计，UTF-8 多字节字符的最坏情况会在 loads() 里
+    按字节精确拒绝，但读取本身已被限制在 limit+1 个字符内。
+    """
+    while True:
+        line = stream.readline(limit + 1)
+        if not line:
+            return
+        if len(line) > limit and not line.endswith("\n"):
+            raise ProtocolError("IPC 输入行超过长度上限")
+        yield line

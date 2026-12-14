@@ -33,7 +33,7 @@ from core.script_job import (                             # noqa: E402
     WinJobGuard,
     create_job_guard,
 )
-from core.script_process import ProcessWorker              # noqa: E402
+from core.script_process import ProcessWorker, WorkerFault  # noqa: E402
 
 checks: list[tuple[str, bool, str]] = []
 
@@ -54,17 +54,24 @@ def alive(pid: int) -> bool:
         return False
 
 
-def spawn_hook(flag: Path) -> subprocess.Popen:
-    """启动一个会再派生孙进程并写 PID 文件的 Python 进程。"""
+def spawn_hook(flag: Path, go: Path) -> subprocess.Popen:
+    """启动后先等 go 闸门，放行才派生孙进程。
+
+    Windows 不保证"父进程后来加入 Job"时，加入之前已存在的孙进程会自动
+    归入同一个 Job。因此必须先把主进程 assign 进 Job，再放行派生动作，
+    否则测的只是启动时序运气，不是 Job 的进程树约束。
+    """
     code = (
         "import os, sys, time, subprocess\n"
+        "while not os.path.exists(sys.argv[2]):\n"
+        "    time.sleep(0.01)\n"
         "child = subprocess.Popen([sys.executable, '-c', "
         "'import time; time.sleep(60)'], "
         "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
         "open(sys.argv[1], 'w').write(str(child.pid))\n"
         "time.sleep(60)\n"
     )
-    return subprocess.Popen([sys.executable, "-c", code, str(flag)],
+    return subprocess.Popen([sys.executable, "-c", code, str(flag), str(go)],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -162,10 +169,12 @@ def main() -> int:
     # ---- 4. 孙进程随 Job 一起被清理 ----
     with tempfile.TemporaryDirectory() as td:
         flag = Path(td) / "grandchild.pid"
-        proc = spawn_hook(flag)
+        go = Path(td) / "go"
+        proc = spawn_hook(flag, go)
         try:
             guard = WinJobGuard(JobLimits(memory_mb=0, cpu_percent=0))
             guard.assign(proc)
+            go.write_text("1")           # 主进程已在 Job 内，才允许派生孙进程
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 if flag.exists() and flag.read_text().strip().isdigit():
@@ -188,59 +197,70 @@ def main() -> int:
                 proc.wait(timeout=3)
 
     # ---- 5. 内存硬限制 ----
-    alloc = ("import sys\n"
-             "try:\n"
-             "    buf = bytearray(200 * 1024 * 1024)\n"
-             "    print('ALLOCATED', len(buf))\n"
-             "except MemoryError:\n"
-             "    print('MEMORY_ERROR')\n")
-    guard = WinJobGuard(JobLimits(memory_mb=64, cpu_percent=0))
-    try:
-       # 先 assign 一个占位进程，再让 Job 中的子进程执行分配
-        probe = subprocess.Popen([sys.executable, "-c", alloc],
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 text=True)
-        guard.assign(probe)
-        out, _ = probe.communicate(timeout=20)
-        ck("超 64MB 分配被拒绝", "MEMORY_ERROR" in out and "ALLOCATED" not in out,
-           out.strip()[:120])
-    finally:
-        guard.terminate()
-        guard.close()
+    # 同样加闸门：必须确保分配动作发生在 assign 之后。
+    with tempfile.TemporaryDirectory() as td:
+        go = Path(td) / "go"
+        alloc = ("import os, sys, time\n"
+                 "while not os.path.exists(sys.argv[1]):\n"
+                 "    time.sleep(0.01)\n"
+                 "try:\n"
+                 "    buf = bytearray(200 * 1024 * 1024)\n"
+                 "    print('ALLOCATED', len(buf))\n"
+                 "except MemoryError:\n"
+                 "    print('MEMORY_ERROR')\n")
+        guard = WinJobGuard(JobLimits(memory_mb=64, cpu_percent=0))
+        try:
+            probe = subprocess.Popen([sys.executable, "-c", alloc, str(go)],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True)
+            guard.assign(probe)
+            go.write_text("1")
+            out, _ = probe.communicate(timeout=20)
+            ck("超 64MB 分配被拒绝", "MEMORY_ERROR" in out and "ALLOCATED" not in out,
+               out.strip()[:120])
+        finally:
+            guard.terminate()
+            guard.close()
 
     # ---- 6. CPU 硬上限：子进程自己报告 process_time ----
     # 不用宿主的 GetProcessTimes：Python 3.14 的 Popen._handle 是 subprocess.Handle，
     # 句柄被 _cleanup() 回收/复用后该调用会间歇性返回 0（实测踩过）。
     # 进程内 time.process_time() 用自身句柄，稳定且直接反映 CPU 配额。
-    busy = ("import time\n"
-            "cpu0 = time.process_time()\n"
-            "wall0 = time.perf_counter()\n"
-            "while time.perf_counter() - wall0 < 1.0:\n"
-            "    pass\n"
-            "print(time.process_time() - cpu0)\n")
+    with tempfile.TemporaryDirectory() as td:
+        go = Path(td) / "go"
+        busy = ("import os, sys, time\n"
+                "while not os.path.exists(sys.argv[1]):\n"
+                "    time.sleep(0.01)\n"
+                "cpu0 = time.process_time()\n"
+                "wall0 = time.perf_counter()\n"
+                "while time.perf_counter() - wall0 < 1.0:\n"
+                "    pass\n"
+                "print(time.process_time() - cpu0)\n")
 
-    def measure_cpu(guard: WinJobGuard | None) -> float:
-        cg = guard
-        proc = subprocess.Popen([sys.executable, "-c", busy],
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        try:
-            if cg is not None:
-                cg.assign(proc)
-            out, _ = proc.communicate(timeout=25)
-            return float(out.strip().splitlines()[-1])
-        finally:
-            if cg is not None:
-                cg.terminate()
-                cg.close()
-            elif proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=5)
+        def measure_cpu(guard: WinJobGuard | None) -> float:
+            cg = guard
+            proc = subprocess.Popen([sys.executable, "-c", busy, str(go)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            try:
+                if cg is not None:
+                    cg.assign(proc)
+                go.write_text("1")
+                out, _ = proc.communicate(timeout=25)
+                return float(out.strip().splitlines()[-1])
+            finally:
+                if cg is not None:
+                    cg.terminate()
+                    cg.close()
+                elif proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                go.unlink(missing_ok=True)
 
-    limited_cpu = measure_cpu(WinJobGuard(JobLimits(memory_mb=0, cpu_percent=1)))
-    plain_cpu = measure_cpu(None)
-    ck("CPU 硬上限压低进程实际 CPU 时间",
-       plain_cpu > 0.5 and limited_cpu < plain_cpu * 0.6,
-       f"limited={limited_cpu:.3f}s unrestricted={plain_cpu:.3f}s")
+        limited_cpu = measure_cpu(WinJobGuard(JobLimits(memory_mb=0, cpu_percent=1)))
+        plain_cpu = measure_cpu(None)
+        ck("CPU 硬上限压低进程实际 CPU 时间",
+           plain_cpu > 0.5 and limited_cpu < plain_cpu * 0.6,
+           f"limited={limited_cpu:.3f}s unrestricted={plain_cpu:.3f}s")
 
     # ---- 7. ProcessWorker 接入 ----
     with tempfile.TemporaryDirectory() as td:
@@ -263,12 +283,14 @@ def main() -> int:
     # ---- 8. 超时 kill 时同一 Job 内的孙进程一起清理 ----
     with tempfile.TemporaryDirectory() as td:
         flag = Path(td) / "grandchild.pid"
+        go = Path(td) / "go"
         w = ProcessWorker(ROOT, timeout_ms=300,
                           limits=JobLimits(memory_mb=128, cpu_percent=10))
         w.start()
-        proc = spawn_hook(flag)
+        proc = spawn_hook(flag, go)
         try:
             w._job.assign(proc)       # 模拟用户脚本派生的后代落在同一 Job
+            go.write_text("1")        # assign 完成后才允许派生
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
                 if flag.exists() and flag.read_text().strip().isdigit():
@@ -334,6 +356,95 @@ def main() -> int:
        app.script_job_limits.memory_mb == 64
        and app.session.scripts.job_limits.cpu_percent == 6,
        f"app={app.script_job_limits} session={app.session.scripts.job_limits}")
+
+    # ---- 11. P1 故障注入：限制设置失败时 strict 必须拒绝 ----
+    orig_mem, orig_cpu = WinJobGuard._apply_memory, WinJobGuard._apply_cpu
+
+    def fail_memory(self) -> None:
+        self._errors["memory"] = "注入: 设置内存上限失败 (Win32 err=9999)"
+
+    def fail_cpu(self) -> None:
+        self._errors["cpu"] = "注入: 设置 CPU 硬上限失败 (Win32 err=9999)"
+
+    try:
+        for label, mem_fn, cpu_fn in [
+            ("内存", fail_memory, orig_cpu),
+            ("CPU", orig_mem, fail_cpu),
+            ("内存+CPU", fail_memory, fail_cpu),
+        ]:
+            WinJobGuard._apply_memory, WinJobGuard._apply_cpu = mem_fn, cpu_fn
+            try:
+                WinJobGuard(JobLimits(memory_mb=64, cpu_percent=5, required=True))
+                ck(f"strict 拒绝{label}限制失败", False, "未抛 JobError")
+            except JobError as exc:
+                ck(f"strict 拒绝{label}限制失败", "资源限制" in str(exc), str(exc)[:100])
+            g = WinJobGuard(JobLimits(memory_mb=64, cpu_percent=5, required=False))
+            d = g.describe()
+            ck(f"非 strict {label}失败标记 degraded",
+               d["status"] == "degraded" and "reason" in d, str(d)[:140])
+            g.close()
+
+        # strict 失败后 ProcessWorker 不得留下裸跑进程
+        WinJobGuard._apply_memory, WinJobGuard._apply_cpu = fail_memory, fail_cpu
+        w3 = ProcessWorker(ROOT, timeout_ms=200,
+                           limits=JobLimits(memory_mb=64, cpu_percent=5, required=True))
+        try:
+            w3.start()
+            ck("strict 限制失败时 Worker 不启动", False, "start 未抛错")
+        except JobError:
+            ck("strict 限制失败时 Worker 不启动", w3.pid is None, str(w3.pid))
+    finally:
+        WinJobGuard._apply_memory, WinJobGuard._apply_cpu = orig_mem, orig_cpu
+
+    # ---- 12. 生命周期：atexit 注销 / 幂等 / App.close ----
+    import atexit as _atexit
+    from core.scripts import ScriptEngine as _ScriptEngine
+
+    before = _atexit._ncallbacks()      # 基线必须在 Worker 构造之前取
+    w = ProcessWorker(ROOT, timeout_ms=2000)
+    w.start()
+    w.shutdown()
+    w.shutdown()
+    after = _atexit._ncallbacks()
+    ck("shutdown 幂等并注销 atexit 回调", after == before, f"{before} -> {after}")
+    try:
+        w.start()
+        ck("关闭后不再启动 Worker", False, "start 未抛错")
+    except WorkerFault:
+        ck("关闭后不再启动 Worker", True)
+
+    with tempfile.TemporaryDirectory() as td:
+        eng2 = _ScriptEngine(Path(td) / "life", isolation="process")
+        eng2.create("p", "def parse(raw):\n    return {'ok': 1}\n")
+        base = _atexit._ncallbacks()
+        for _ in range(5):
+            eng2.validate("p", [b"\x01"], 1)
+        ck("validate 多次不累积 atexit 回调",
+           _atexit._ncallbacks() == base, f"{base} -> {_atexit._ncallbacks()}")
+        eng2.activate("p")
+        wpid = eng2.status()["worker"]["pid"]
+        eng2.close()
+        eng2.close()
+        time.sleep(0.2)
+        ck("ScriptEngine.close 幂等并释放 Worker",
+           wpid is not None and not alive(int(wpid)) and eng2.active is None, str(wpid))
+
+    app2 = App()
+    life_name = "job_lifecycle_test"
+    s = app2.session.scripts
+    if life_name in [x["name"] for x in s.list()]:
+        s.delete(life_name)
+    s.create(life_name, "def parse(raw):\n    return {'ok': 1}\n")
+    s.activate(life_name)
+    apid = s.status()["worker"]["pid"]
+    ck("App.close 前 Worker 存活", bool(apid) and alive(int(apid)), str(apid))
+    app2.close()
+    app2.close()
+    time.sleep(0.2)
+    ck("App.close 统一释放 Worker",
+       apid is not None and not alive(int(apid)) and s.active is None, str(apid))
+    if (s.dir / f"{life_name}.py").exists():
+        s.delete(life_name)
 
     passed = sum(1 for _, ok, _ in checks if ok)
     for label, ok, detail in checks:

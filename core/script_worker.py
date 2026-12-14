@@ -62,7 +62,16 @@ def main() -> int:
     namespace: dict[str, Any] = {}
     caps: dict[str, bool] = {}
 
-    for line in sys.stdin:
+    # 与 proto.iter_lines 相同的有界读取：超长行在读阶段就阻断，
+    # 不让 1MB+ 的一整行先进入 Worker 内存。
+    while True:
+        line = sys.stdin.readline(proto.MAX_MESSAGE_BYTES + 1)
+        if not line:
+            break
+        if len(line) > proto.MAX_MESSAGE_BYTES and not line.endswith("\n"):
+            _reply({"id": 0, "cmd": "INVALID", "ok": False,
+                    "error": "IPC 输入行超过长度上限"})
+            return 2
         try:
             req = proto.loads(line)
         except proto.ProtocolError as exc:
