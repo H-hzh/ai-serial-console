@@ -18,8 +18,13 @@
 服务端开关由 serve(dangerous_enabled=...) 或 SERIAL_RPC_ALLOW_DANGEROUS=0/1 控制，
 **默认 False（安全默认）**；需要旧行为时显式传 --rpc-allow-danger 或设 =1。
 
-请求边界：1 MB 请求体、POST 必须带合法 Content-Length、JSON 必须是对象、
-10 秒读超时、最多 8 个并发调用；超限分别返回 400/411/413/408/429。
+请求边界：1 MB 请求体、POST 必须带合法 Content-Length、实际读取字节数必须
+与 Content-Length 相等、JSON 必须是对象、10 秒读超时、最多 8 个并发调用；
+超限分别返回 400/411/413/408/429。
+
+监听安全：非回环地址（如 0.0.0.0）必须配置 token 才允许启动，避免局域网
+未鉴权访问普通命令与数据；确需裸监听时显式传 allow_insecure_bind=True
+或设 SERIAL_RPC_ALLOW_INSECURE_BIND=1。
 """
 
 from __future__ import annotations
@@ -49,12 +54,21 @@ def _env_bool(name: str, default: bool) -> bool:
 
 
 def serve(app: App, host: str = "127.0.0.1", port: int = 8766,
-          token: str = "", dangerous_enabled: bool | None = None) -> ThreadingHTTPServer:
+          token: str = "", dangerous_enabled: bool | None = None,
+          allow_insecure_bind: bool | None = None) -> ThreadingHTTPServer:
     # 环境变量兜底：显式参数 > 环境变量 > 默认（危险操作默认关闭）
     if not token:
         token = os.environ.get("SERIAL_RPC_TOKEN", "") or ""
     if dangerous_enabled is None:
         dangerous_enabled = _env_bool("SERIAL_RPC_ALLOW_DANGEROUS", False)
+    is_loopback = host in ("127.0.0.1", "localhost", "::1", "")
+    if not is_loopback and not token:
+        if allow_insecure_bind is None:
+            allow_insecure_bind = _env_bool("SERIAL_RPC_ALLOW_INSECURE_BIND", False)
+        if not allow_insecure_bind:
+            raise ValueError(
+                f"RPC 绑定非回环地址 {host} 时必须配置 token（--rpc-token 或 "
+                f"SERIAL_RPC_TOKEN）；确需裸监听请显式传 allow_insecure_bind=True")
 
     gate = threading.BoundedSemaphore(MAX_CONCURRENT)
     bad_tokens: dict[str, tuple[int, float]] = {}   # ip -> (连续错误数, 拒绝截止 monotonic)
@@ -158,6 +172,12 @@ def serve(app: App, host: str = "127.0.0.1", port: int = 8766,
                 raw = self.rfile.read(length)
             except socket.timeout:
                 self._send(408, {"ok": False, "error": "读取请求体超时"})
+                return
+            # 短读防护：客户端提前断开时 read() 可能少于 Content-Length。
+            # 若已收到的片段恰好是合法 JSON，原来是继续执行；这里必须先拒绝。
+            if len(raw) != length:
+                self._send(400, {"ok": False,
+                                 "error": f"请求体不完整：声明 {length} 字节，实际读取 {len(raw)} 字节"})
                 return
             try:
                 payload = json.loads(raw)

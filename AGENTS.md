@@ -34,10 +34,13 @@ python runsd.py --serve --rpc-token mysecret --rpc-allow-danger
 # SERIAL_RPC_ALLOW_DANGEROUS=1 等价于 --rpc-allow-danger；=0 强制禁用。
 # token 只接受 X-RPC-Token 头或 JSON 体 token 字段，禁止 ?token= URL 参数。
 # 连续 10 次错误 token 后该来源 5 分钟内返回 429。
+# 绑定非回环地址（如 0.0.0.0）时必须配 token，否则拒绝启动；
+#   确需裸监听：serve(..., allow_insecure_bind=True) 或 SERIAL_RPC_ALLOW_INSECURE_BIND=1。
 ```
 
-RPC 请求边界：1 MB 体、POST 必须带合法 Content-Length、JSON 必须是对象、
-10 秒读超时、最多 8 并发；超限分别返回 400/411/413/408/429。
+RPC 请求边界：1 MB 体、POST 必须带合法 Content-Length 且实读字节数必须相等
+（短读/提前断开直接 400，不执行命令）、JSON 必须是对象、10 秒读超时、
+最多 8 并发；超限分别返回 400/411/413/408/429。
 
 ---
 
@@ -510,7 +513,9 @@ tests/check_framing_health.py  断帧超限可观测性：丢弃计数/事件 + 
 tests/check_query_matcher.py  query 应答过滤：主动上报消歧 + 多条件叠加 + 总线透传（20 项）
 tests/check_framing_threads.py  帧缓冲线程安全：4 生产/2 消费/1 统计并发不丢帧（6 项）
 tests/check_import_atomic.py  配置导入事务：原子写 + 失败回滚 + 大小/保留名边界（16 项）
-tests/check_modbus_direction.py  Modbus 方向参数 + CRC 碰撞消歧 + 随机噪声模糊（18 项）
+tests/check_modbus_direction.py  Modbus 方向参数 + CRC 碰撞消歧 + 随机噪声模糊 + 碰撞诊断计数（21 项）
+tests/check_modbus_bound.py  Modbus 半包缓冲有界：噪声裁剪 + 半包超时 + 统计 + 噪声中合法帧（10 项）
+tests/check_security_bind.py  RPC 短读防护（提前断开不执行命令）+ 非回环强制 token + 显式逃生开关（7 项）
 tests/demo_agent_control.py  外部 Agent 控制全流程演示（可当接入模板）
 runsd.py              入口：GUI / --cli / --serve / --selftest
 scripts/receive/      解析脚本目录
@@ -535,7 +540,9 @@ python tests/check_framing_health.py   # 断帧超限可观测性 19 项
 python tests/check_query_matcher.py    # query 应答过滤器 + 总线透传 20 项
 python tests/check_framing_threads.py  # 帧缓冲并发线程安全 6 项
 python tests/check_import_atomic.py    # 配置导入原子化与回滚 16 项
-python tests/check_modbus_direction.py # Modbus 方向参数与 CRC 碰撞 18 项
+python tests/check_modbus_direction.py # Modbus 方向参数与 CRC 碰撞 21 项
+python tests/check_modbus_bound.py    # Modbus 半包缓冲有界 / 超时 / 统计 10 项
+python tests/check_security_bind.py   # RPC 短读防护 / 非回环强制 token 7 项
 python tools/gen_docs.py --check  # 文档与命令表一致
 ```
 

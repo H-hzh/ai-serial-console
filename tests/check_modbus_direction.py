@@ -131,6 +131,20 @@ def main() -> int:
             recovered += 1
     ck("随机噪声模糊 95% 以上能恢复合法帧", recovered >= 190, f"{recovered}/200")
 
+    # ---- auto 碰撞诊断计数（不参与序列化、不影响分帧） ----
+    d = rule.to_dict()
+    ck("碰撞计数不进 to_dict", "auto_collisions" not in d, str(sorted(d)))
+    diag_rule = make_rule({"name": "modbus", "mode": "modbus", "checksum": "crc16_modbus",
+                           "cksum_from_end": 0})
+    before = diag_rule.auto_collisions
+    diag_rule.frame_length(collision)          # 触发一次多候选碰撞
+    ck("碰撞计数递增", diag_rule.auto_collisions == before + 1,
+       f"{before}->{diag_rule.auto_collisions}")
+    dp = FramingPolicy(rules=[diag_rule])
+    dp.feed(collision)
+    ck("碰撞计数进 stats 诊断", dp.stats()["modbus_auto_collisions"] >= 1,
+       str(dp.stats().get("modbus_auto_collisions")))
+
     passed = sum(1 for _, ok, _ in checks if ok)
     for name, ok, extra in checks:
         print(f"[{'OK' if ok else 'FAIL'}] {name}" + (f"  {extra}" if extra and not ok else ""))

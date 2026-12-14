@@ -362,7 +362,9 @@ def render_html(fields: dict) -> str:   # 可选：富文本，只给界面接�
 | `tests/check_query_matcher.py` | query 应答过滤：主动上报与应答消歧 + 多条件叠加 + 空条件拒绝 + 命令总线透传（20 项） |
 | `tests/check_framing_threads.py` | 帧缓冲线程安全：4 生产 / 2 消费 / 1 统计并发不丢帧 + gap 模式并发 reset（6 项） |
 | `tests/check_import_atomic.py` | 配置导入事务：原子写无残留 + 保存失败回滚 + 大小限制 + Windows 保留名（16 项） |
-| `tests/check_modbus_direction.py` | Modbus 方向参数 + CRC 碰撞消歧 + 连续多帧 + 随机噪声模糊 200 组（18 项） |
+| `tests/check_modbus_direction.py` | Modbus 方向参数 + CRC 碰撞消歧 + 连续多帧 + 随机噪声模糊 + 碰撞诊断计数（21 项） |
+| `tests/check_modbus_bound.py` | Modbus 半包缓冲有界：持续噪声裁剪 + 半包超时丢弃 + 丢弃统计 + 噪声中合法帧仍切出（10 项） |
+| `tests/check_security_bind.py` | RPC 短读防护（提前断开不执行命令）+ 非回环强制 token + 显式逃生开关 + 回环兼容（7 项） |
 | `tests/demo_agent_control.py` | 外部 Agent 经 HTTP 走完"观察 → 写脚本 → 回放 → 激活 → 读字段"全流程 |
 | `tools/gen_docs.py --check` | 文档与命令表一致 |
 
@@ -382,8 +384,11 @@ def render_html(fields: dict) -> str:   # 可选：富文本，只给界面接�
   `X-RPC-Token` 头（或 JSON 体 `token` 字段；`?token=` URL 参数被拒，防日志泄漏）。
   旧脚本若要危险命令，需显式 `--rpc-allow-danger` 或 `SERIAL_RPC_ALLOW_DANGEROUS=1`；
   `--rpc-no-danger` 保留作强制关闭。`tools/rpc.py` 自动从环境变量带 token。
-  请求体上限 1 MB、必须带合法 Content-Length、JSON 必须是对象、10 秒读超时、
-  最多 8 并发；单 IP 连续 10 次错误 token 后拒绝 5 分钟。来源 IP 记入审计。
+  请求体上限 1 MB、必须带合法 Content-Length 且实读字节数相等（短读或提前断开
+  直接返回 400、不执行命令）、JSON 必须是对象、10 秒读超时、最多 8 并发；
+  单 IP 连续 10 次错误 token 后拒绝 5 分钟。来源 IP 记入审计。
+  绑定非回环地址（如 `0.0.0.0`）时必须配 token 才允许启动；确需裸监听用
+  `serve(..., allow_insecure_bind=True)` 或 `SERIAL_RPC_ALLOW_INSECURE_BIND=1`。
 - **循环发送没有速率保护**，`interval_ms` 可以调到 10ms。对真实设备别开这么猛，
   高频轮询会把从机压垮或造成总线冲突。
 - 目前只做了空闲断帧 + 脚本解析，没有独立的"协议帧解析器"可视化配置。
@@ -421,6 +426,8 @@ tests/check_query_matcher.py  query 应答过滤与总线透传验证
 tests/check_framing_threads.py  帧缓冲线程安全验证
 tests/check_import_atomic.py  配置导入原子化与回滚验证
 tests/check_modbus_direction.py  Modbus 方向参数与 CRC 碰撞验证
+tests/check_modbus_bound.py  Modbus 半包缓冲有界与超时验证
+tests/check_security_bind.py  RPC 短读防护与非回环强制鉴权验证
 tests/demo_agent_control.py  外部 Agent 控制全流程演示
 AGENTS.md          给 AI 会话的零上下文操作手册
 docs/COMMANDS.md   命令参考（自动生成）

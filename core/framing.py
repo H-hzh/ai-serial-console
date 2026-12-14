@@ -61,6 +61,9 @@ class FramingRule:
     checksum: str = ""
     cksum_from_end: int = 1
     direction: str = "auto"
+    # 运行时诊断计数：auto 模式下 CRC 多候选碰撞次数。不参与 to_dict/from_dict，
+    # 因此不会写入配置或污染命令 schema；仅供 stats() 暴露给现场诊断。
+    auto_collisions: int = field(default=0, repr=False, compare=False)
 
     def to_dict(self) -> dict:
         hx = lambda b: " ".join(f"{x:02X}" for x in b)
@@ -202,6 +205,7 @@ class FramingRule:
         valid = sorted({s for s in candidates
                         if len(buf) >= s and self._crc_valid(buf[:s])})
         if len(valid) > 1:
+            self.auto_collisions += 1     # 诊断：auto 模式出现 CRC 多候选歧义
             for size in valid[:-1]:       # 短帧优先，但要先排除"长帧前缀碰撞"
                 rest = buf[size:]
                 if len(rest) >= 2 and self._looks_like_modbus_start(rest[0], rest[1]):

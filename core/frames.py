@@ -114,9 +114,13 @@ class FramingPolicy:
     def __init__(self, gap_ms: int = 15, max_frame_bytes: int = 8192,
                  rules: list[FramingRule] | None = None,
                  overflow_policy: str = "drop",
-                 on_drop: Any | None = None) -> None:
+                 on_drop: Any | None = None,
+                 modbus_stale_s: float = 5.0) -> None:
         self.gap = max(1, gap_ms) / 1000.0
         self.max_frame_bytes = max_frame_bytes
+        # Modbus 半包最长等待时间：超时后丢弃残包，避免半包长期占用缓冲。
+        # 设 0 关闭超时（仅靠长度上限兜底）。默认 5s 远大于正常 RTU 帧间隔。
+        self.modbus_stale_s = max(0.0, float(modbus_stale_s))
         self.rules: list[FramingRule] = list(rules or [])
         # 超长帧策略：drop=历史行为（超限丢弃，兼容）；emit=超限数据作为一帧吐出不丢
         self.overflow_policy = "emit" if overflow_policy == "emit" else "drop"
@@ -129,6 +133,8 @@ class FramingPolicy:
         self.dropped_bytes = 0
         self.dropped_chunks = 0
         self.overflows = 0
+        self.modbus_stale_drops = 0     # 半包超时丢弃次数
+        self.modbus_bound_drops = 0     # 超限裁剪丢弃次数
 
     def _note_drop(self, reason: str, nbytes: int) -> None:
         if nbytes <= 0:
@@ -151,6 +157,10 @@ class FramingPolicy:
                 "dropped_chunks": self.dropped_chunks,
                 "overflows": self.overflows,
                 "overflow_policy": self.overflow_policy,
+                "modbus_stale_drops": self.modbus_stale_drops,
+                "modbus_bound_drops": self.modbus_bound_drops,
+                "modbus_auto_collisions": sum(
+                    getattr(r, "auto_collisions", 0) for r in self.rules),
             }
 
     @property
@@ -164,15 +174,45 @@ class FramingPolicy:
             self._acc.clear()
             self._ready.clear()
 
+    def _is_modbus(self) -> bool:
+        return bool(self.rules) and all(r.mode == "modbus" for r in self.rules)
+
+    def _bound_modbus(self) -> None:
+        """Modbus 无帧头，_find_header() 恒返回 0，通用 _bound() 的 no_header
+        分支永远进不去。这里独立处理：超限且没有 CRC 有效帧时，从最后一个
+        合法站地址字节处裁剪，保证缓冲回落到上限内并计入丢弃统计。
+        """
+        if len(self._acc) <= self.max_frame_bytes:
+            return
+        buf = bytes(self._acc)
+        keep = -1
+        for i, b in enumerate(buf):
+            if b <= 247:                   # 合法 Modbus 站地址
+                keep = i
+        excess = len(buf) if keep < 0 else max(keep, len(buf) - self.max_frame_bytes)
+        self.overflows += 1
+        self.modbus_bound_drops += 1
+        self._note_drop("modbus_bound_overflow", excess)
+        del self._acc[:excess]
+
     def feed(self, chunk: bytes) -> None:
         if not chunk:
             return
         with self._lock:
             if self.rules:
+                # 新数据到来时先判半包超时：跨过 stale 窗口的残包不再与后续字节拼接
+                if (self._is_modbus() and self.modbus_stale_s > 0 and self._acc
+                        and time.time() - self._last_byte_ts > self.modbus_stale_s):
+                    self.modbus_stale_drops += 1
+                    self._note_drop("modbus_stale", len(self._acc))
+                    self._acc.clear()
                 self._acc.extend(chunk)
                 self._last_byte_ts = time.time()
                 self._extract()
-                self._bound()
+                if self._is_modbus():
+                    self._bound_modbus()
+                else:
+                    self._bound()
             else:
                 self._acc.extend(chunk)
                 self._last_byte_ts = time.time()
