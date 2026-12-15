@@ -252,18 +252,42 @@ class CommandBus:
             return list(self._audit)[-limit:]
 
 
+class MonitoredQueue(queue.Queue):
+    """带丢失统计的订阅队列；对外仍是普通 Queue，调用方 `.get()` 不变。"""
+
+    def __init__(self, maxsize: int = 4000) -> None:
+        super().__init__(maxsize=maxsize)
+        self.dropped = 0        # 因队列满被丢弃的事件数
+        self.published = 0      # 成功入队数
+        self._stat_lock = threading.Lock()
+
+    def note_drop(self) -> None:
+        with self._stat_lock:
+            self.dropped += 1
+
+    def note_publish(self) -> None:
+        with self._stat_lock:
+            self.published += 1
+
+    def stats(self) -> dict:
+        with self._stat_lock:
+            return {"size": self.qsize(), "maxsize": self.maxsize,
+                    "dropped": self.dropped, "published": self.published}
+
+
 class EventBus:
     """核心层向客户端广播事件（收到帧、状态变化、AI 输出）。
 
-    每个订阅者拿到自己的 queue，避免 UI 线程被串口线程阻塞。
+    每个订阅者拿到自己的 queue，避免 UI 线程被串口线程阻塞。慢消费者
+    队列满时事件丢弃但仍计数，可通过 stats() 观测，不阻塞发布线程。
     """
 
     def __init__(self) -> None:
-        self._subs: list[queue.Queue] = []
+        self._subs: list[MonitoredQueue] = []
         self._lock = threading.RLock()
 
-    def subscribe(self) -> queue.Queue:
-        q: queue.Queue = queue.Queue(maxsize=4000)
+    def subscribe(self) -> MonitoredQueue:
+        q = MonitoredQueue(maxsize=4000)
         with self._lock:
             self._subs.append(q)
         return q
@@ -279,5 +303,14 @@ class EventBus:
         for q in subs:
             try:
                 q.put_nowait(event)
+                q.note_publish()
             except queue.Full:
-                pass
+                q.note_drop()          # 丢事件留痕，但不阻塞发布方
+
+    def stats(self) -> dict:
+        """各订阅者队列积压/丢失快照（诊断用，不影响消费）。"""
+        with self._lock:
+            subs = list(self._subs)
+        return {"subscribers": len(subs),
+                "queues": [q.stats() for q in subs],
+                "total_dropped": sum(q.stats()["dropped"] for q in subs)}

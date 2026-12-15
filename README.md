@@ -425,6 +425,7 @@ python runsd.py --serve --script-isolation thread   # 回退到宿主线程（�
 | `tests/check_script_job.py` | Windows Job Object 硬限制：内存/CPU 回读与实测 + 孙进程随 Job 清理（闸门消除启动竞态）+ strict 故障注入 + 降级状态 + 生命周期清理 + 配置透传（44 项） |
 | `tests/check_ipc_bounds.py` | IPC 有界读取与边界：超长行读阶段阻断（只消费 limit+1 字符）+ Worker 回 INVALID 并退出 + 宿主标记协议故障 + 正好 MAX 字节被接受 / MAX+1 带换行被拒 / 多字节 UTF-8 按字节超限（12 项） |
 | `tests/check_multisession_close.py` | 多会话退出清理：多 Session 各自激活独立 Worker、部分连接 UDP、定时器/宏循环线程运行中，App.close() 一次释放全部 Worker/连接/线程且幂等（9 项） |
+| `tests/check_event_bus.py` | EventBus 丢事件统计：满队列丢弃计数 + published/size 快照 + total_dropped 汇总 + 发布不阻塞 + 退订（11 项） |
 | `tests/check_arg_validation.py` | 命令参数校验：未知键/拼写错报错 + enum/min/max/min_len/max_len + 类型收敛 + `BUS_STRICT_ARGS=0` 兼容开关（13 项） |
 | `tests/check_reload_race.py` | 脚本热重载并发竞态：加载期间 activate(B)/deactivate() 不得覆盖当前 executor + 新 Worker 关闭无泄漏 + 返回 False（10 项） |
 | `tests/check_audit_log.py` | 审计落盘与脱敏统一：JSONL 追加 + 字段完整 + 失败/危险拦截留痕 + 敏感参数脱敏（含连字符键）+ 内存/磁盘出口一致无明文 + 写盘失败旁路 + 超限轮转 + 未配置不落盘（18 项） |
