@@ -50,16 +50,26 @@ def local_ipv4_addresses() -> list[str]:
 
 
 class _Peer:
-    """一条 TCP 连接（含自己的断帧策略）。"""
+    """一条 TCP 连接（含自己的断帧策略）。
+
+    生命周期：持有自己的 socket 引用和 generation，退出时通过 on_closed
+    回调通知 NetManager 按对象身份注销——这样同地址的新连接不会被旧
+    Peer 的延迟退出误删。alive 标志供 write() 在发送前判断连接是否还活着。
+    """
 
     def __init__(self, sock: socket.socket, addr: tuple, gap_ms: int,
                  on_frame: Callable[[bytes, str], None],
-                 on_event: Callable[[dict], None], rules: list | None = None) -> None:
+                 on_event: Callable[[dict], None], rules: list | None = None,
+                 on_closed: Callable[["_Peer"], None] | None = None,
+                 generation: int = 0) -> None:
         self.sock = sock
         self.addr = addr
         self.key = f"{addr[0]}:{addr[1]}"
         self.on_frame = on_frame
         self.on_event = on_event
+        self.on_closed = on_closed
+        self.generation = generation
+        self.alive = True
 
         def on_drop(reason: str, nbytes: int) -> None:
             on_event({"type": "framing_drop", "reason": reason,
@@ -72,40 +82,50 @@ class _Peer:
         self.thread.start()
 
     def _loop(self) -> None:
-        while True:
-            try:
-                chunk = self.sock.recv(4096)
-            except socket.timeout:
-                # 超时只代表这段没数据，不代表断开；此时才该检查是否该断帧
+        try:
+            while True:
+                try:
+                    chunk = self.sock.recv(4096)
+                except socket.timeout:
+                    # 超时只代表这段没数据，不代表断开；此时才该检查是否该断帧
+                    if self.policy.ready():
+                        frame = self.policy.pop()
+                        if frame:
+                            self.on_frame(frame, self.key)
+                    continue
+                except OSError:
+                    break
+                if chunk == b"":
+                    break  # 对端正常关闭
+                self.last_active = time.time()
+                self.policy.feed(chunk)
                 if self.policy.ready():
                     frame = self.policy.pop()
                     if frame:
                         self.on_frame(frame, self.key)
-                continue
+            frame = self.policy.pop()
+            if frame:
+                self.on_frame(frame, self.key)
+        finally:
+            # 无论正常断开还是异常退出，都要置 alive=False 并通知注销。
+            self.alive = False
+            self.on_event({"type": "net", "state": "peer_closed", "peer": self.key})
+            if self.on_closed is not None:
+                self.on_closed(self)          # NetManager 按对象身份删除
+            try:
+                self.sock.close()
             except OSError:
-                break
-            if chunk == b"":
-                break  # 对端正常关闭
-            self.last_active = time.time()
-            self.policy.feed(chunk)
-            if self.policy.ready():
-                frame = self.policy.pop()
-                if frame:
-                    self.on_frame(frame, self.key)
-        frame = self.policy.pop()
-        if frame:
-            self.on_frame(frame, self.key)
-        self.on_event({"type": "net", "state": "peer_closed", "peer": self.key})
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+                pass
 
     def write(self, data: bytes) -> int:
+        if not self.alive:
+            raise ConnectionError(f"连接 {self.key} 已断开")
         self.sock.sendall(data)
         return len(data)
 
     def close(self) -> None:
+        """主动关闭：先置 alive=False，再 shutdown 唤醒阻塞中的 recv。"""
+        self.alive = False
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:
@@ -135,8 +155,12 @@ class NetManager:
         self._framing_rules: list = []
         self._udp_policy = self._make_udp_policy()
         self._running = threading.Event()
+        # 连接代际：每次 open/close 递增，后台线程只认自己启动时的代际，
+        # 防止关闭后重连时旧线程观察到新的 _running/socket 而干扰新连接。
+        self._generation = 0
         self._accept_thread: threading.Thread | None = None
         self._udp_thread: threading.Thread | None = None
+        self._peer_threads: list[threading.Thread] = []
         self._last_peer: str | None = None
         self.rx_bytes = 0
         self.tx_bytes = 0
@@ -213,11 +237,13 @@ class NetManager:
         with self._lock:
             if self.is_open:
                 raise RuntimeError("连接已打开，请先断开")
+            self._generation += 1
             self.kind = kind
             self.gap_ms = max(1, gap_ms)
             self.rx_bytes = 0
             self.tx_bytes = 0
             self._peers.clear()
+            self._peer_threads.clear()
             self._last_peer = None
             self._udp_peer = None
             self._udp_policy = self._make_udp_policy(gap_ms=self.gap_ms,
@@ -262,8 +288,10 @@ class NetManager:
             raise ConnectionError(f"连接 {remote_ip}:{remote_port} 失败: {exc}") from exc
         sock.settimeout(0.02)
         peer = _Peer(sock, (remote_ip, int(remote_port)), self.gap_ms, self._emit, self._on_event,
-                     self._framing_rules)
+                     self._framing_rules, on_closed=self._on_peer_closed,
+                     generation=self._generation)
         self._peers[peer.key] = peer
+        self._peer_threads.append(peer.thread)
         self._last_peer = peer.key
         peer.start()
 
@@ -286,20 +314,28 @@ class NetManager:
         self._accept_thread.start()
 
     def _accept_loop(self) -> None:
-        while self._running.is_set():
-            ls = self._listener
-            if ls is None:
-                break
+        # 捕获本次连接的 listener 与代际，绝不在循环里重读 self._listener：
+        # 旧线程若因调度延迟在 close→重连后才醒来，也不该碰到新 socket。
+        ls = self._listener
+        gen = self._generation
+        if ls is None:
+            return
+        while self._running.is_set() and self._generation == gen:
             try:
                 sock, addr = ls.accept()
             except socket.timeout:
                 continue
             except OSError:
                 break
+            if not self._running.is_set() or self._generation != gen:
+                sock.close()          # 已关闭/换代，丢弃这个迟到的连接
+                break
             sock.settimeout(0.02)
-            peer = _Peer(sock, addr, self.gap_ms, self._emit, self._on_event, self._framing_rules)
+            peer = _Peer(sock, addr, self.gap_ms, self._emit, self._on_event, self._framing_rules,
+                         on_closed=self._on_peer_closed, generation=gen)
             with self._lock:
                 self._peers[peer.key] = peer
+                self._peer_threads.append(peer.thread)
                 self._last_peer = peer.key
             self._on_event({"type": "net", "state": "peer_connected", "peer": peer.key})
             peer.start()
@@ -321,10 +357,12 @@ class NetManager:
         self._udp_thread.start()
 
     def _udp_loop(self) -> None:
-        while self._running.is_set():
-            s = self._udp
-            if s is None:
-                break
+        # 与 _accept_loop 同理：只引用本次连接的 socket 与代际。
+        s = self._udp
+        gen = self._generation
+        if s is None:
+            return
+        while self._running.is_set() and self._generation == gen:
             try:
                 data, addr = s.recvfrom(4096)
             except socket.timeout:
@@ -334,6 +372,8 @@ class NetManager:
                         self._emit(frame, self._last_peer or "udp")
                 continue
             except OSError:
+                break
+            if not self._running.is_set() or self._generation != gen:
                 break
             self._udp_peer = addr
             self._last_peer = f"{addr[0]}:{addr[1]}"
@@ -361,6 +401,9 @@ class NetManager:
             self.tx_bytes += len(data)
             return {"written": len(data), "target": f"{self._udp_peer[0]}:{self._udp_peer[1]}",
                     "hex": " ".join(f"{b:02X}" for b in data)}
+        # 只考虑仍存活的连接：Peer 断开后可能还没来得及从字典移除，
+        # 或 _last_peer 仍指向它，发送前一律过滤。
+        peers = [p for p in peers if p.alive]
         if not peers:
             raise RuntimeError("没有已连接的客户端")
         if target:
@@ -381,28 +424,60 @@ class NetManager:
 
     # ---------- 关闭 ----------
     def close(self) -> dict:
+        """关闭连接并等待后台线程退出。
+
+        顺序很关键：先 clear running + 递增代际（让循环条件失效），
+        再关 socket 唤醒阻塞中的 accept/recv/recvfrom，最后 join 线程。
+        这样 close() 返回后不会有旧线程残留去访问重连后的新 socket。
+        """
         with self._lock:
             self._running.clear()
+            self._generation += 1
             peers = list(self._peers.values())
             self._peers.clear()
+            self._last_peer = None
             listener, self._listener = self._listener, None
             udp, self._udp = self._udp, None
-        if listener is not None:
-            try:
-                listener.close()
-            except OSError:
-                pass
+            accept_thread, self._accept_thread = self._accept_thread, None
+            udp_thread, self._udp_thread = self._udp_thread, None
+            peer_threads = self._peer_threads[:]
+        # 1) 关监听/UDP socket，唤醒阻塞的 accept/recvfrom
+        for sock in (listener, udp):
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+        # 2) 关所有 Peer，唤醒阻塞的 recv
         for peer in peers:
             peer.close()
-        if udp is not None:
-            try:
-                udp.close()
-            except OSError:
-                pass
+        # 3) join 后台线程；超时不静默，记事件供观测
+        threads = [t for t in ([accept_thread, udp_thread] + peer_threads)
+                   if t is not None and t.is_alive()
+                   and t is not threading.current_thread()]
+        stuck: list[str] = []
+        for t in threads:
+            t.join(timeout=1.0)
+            if t.is_alive():
+                stuck.append(t.name)
+        if stuck:
+            self._on_event({"type": "net", "state": "thread_stuck", "threads": stuck})
         self._on_event({"type": "link", "state": "closed", **self.params})
-        return {"closed": True, "peers": len(peers)}
+        return {"closed": True, "peers": len(peers), "threads_left": stuck}
 
     # ---------- 内部 ----------
+    def _on_peer_closed(self, peer: _Peer) -> None:
+        """Peer 退出回调：按对象身份注销，避免误删同地址的新连接。"""
+        with self._lock:
+            current = self._peers.get(peer.key)
+            if current is not peer:
+                return  # 已被 close() 清空或同地址新连接已替换，不动
+            del self._peers[peer.key]
+            if self._last_peer == peer.key:
+                # 目标断开了：自动切到仍然存活的连接，否则置空
+                alive = [p.key for p in self._peers.values() if p.alive]
+                self._last_peer = alive[-1] if alive else None
+
     def _emit(self, raw: bytes, peer: str) -> None:
         self.rx_bytes += len(raw)
         with self._lock:

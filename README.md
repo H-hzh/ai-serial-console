@@ -425,6 +425,7 @@ python runsd.py --serve --script-isolation thread   # 回退到宿主线程（�
 | `tests/check_waveform.py` | 波形数据层：数值筛选（bool/字符串/NaN 排除）+ 有界环形缓冲 + 多会话隔离 + 嵌套 list/dict 展开 + 深度截断 + 清空/快照 + `_wave` 脚本声明（只画声明通道、排除元数据、回退兼容）+ `_wave_colors` 配色（hex 校验、改色、清空、首次出现序号）（40 项） |
 | `tests/check_waveform_ui.py` | 实时波形 UI：波形页构建 + 通道自动发现 + 勾选出曲线 + 点数上限 + 冻结/清空 + 主题切换 + 脚本 `_wave` 8 路通道且不含元数据 + 脚本色写入 pen + 默认 8 色调色板（18 项） |
 | `tests/check_net_init.py` | NetManager 初始化：首次 link.connect(TCP/UDP) 不预置 framing 也成功 + open 前 framing_status 不抛 + 既有 framing.set 路径不破坏（8 项） |
+| `tests/check_net_lifecycle.py` | NetManager 连接生命周期：多客户端断开后按对象身份注销 + _last_peer 自动切换存活连接 + write 跳过已断连接 + TCP/UDP 快速 close/open 30 次无残留线程/无串扰（13 项） |
 | `tests/check_agent_choices.py` | AI 异常响应：空/非列表 choices 与缺 message 转结构化 error + 正常 reply 不受影响（5 项） |
 | `tests/check_mcp_snapshot.py` | MCP snapshot：命令失败时返回结构化错误而非 KeyError + 正常路径不变（5 项） |
 | `tests/stress_modbus.py` | 规模压力（单独跑）：Modbus 随机帧 + CRC 碰撞 1 万组（`STRESS_FULL=1` 为 10 万）+ 持续噪声缓冲有界 |

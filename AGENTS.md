@@ -559,6 +559,7 @@ tests/check_audit_log.py  审计落盘：JSONL 追加 + 字段完整 + 失败/�
 tests/check_waveform.py  波形数据层：数值筛选 + 有界环形缓冲 + 多会话隔离 + 嵌套展开 + 深度截断 + 清空/快照 + _wave 声明/回退 + _wave_colors 配色校验/改色/序号（40 项）
 tests/check_waveform_ui.py  实时波形 UI：波形页 + 通道发现 + 勾选出曲线 + 点数上限 + 冻结/清空 + 脚本 _wave 8 路通道/无元数据 + 脚本色写 pen + 默认 8 色（18 项）
 tests/check_net_init.py  NetManager 初始化：首次 link.connect(TCP/UDP) 不预置 framing 成功 + open 前 framing_status 不抛 + 既有路径不破坏（8 项）
+tests/check_net_lifecycle.py  NetManager 生命周期：Peer 退出按对象身份注销 + _last_peer 切换存活连接 + write 跳过已断连接 + TCP/UDP 快速重连无残留线程/无串扰（13 项）
 tests/check_agent_choices.py  AI 异常响应：空/非列表 choices + 缺 message 转结构化 error，正常 reply 不变（5 项）
 tests/check_mcp_snapshot.py  MCP snapshot：命令失败返回结构化错误而非 KeyError，正常路径不变（5 项）
 tests/stress_modbus.py  Modbus 规模压力：随机帧 + CRC 碰撞 1 万组（FULL=10 万）+ 持续噪声缓冲有界。单独跑，不进默认 check_*
