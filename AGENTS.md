@@ -555,6 +555,7 @@ tests/check_script_isolation.py  进程隔离 Phase 2：主进程零 exec + vali
 tests/check_script_job.py  Windows Job Object 加固：回读/实测 + 孙进程清理（闸门去竞态）+ strict 故障注入 + 生命周期清理 + 配置透传（44 项）
 tests/check_ipc_bounds.py  IPC 有界读取与边界：超长行读阶段阻断 + Worker 拒绝 + 宿主标记故障 + 正好 MAX / MAX+1 带换行 / 多字节 UTF-8 按字节超限（12 项）
 tests/check_multisession_close.py  多会话退出清理：多 Session 独立 Worker + 部分连接 + 定时器/宏循环线程，App.close 全释放且幂等（9 项）
+tests/check_close_threads.py  App.close 线程退出：正常关闭无警告 + 卡住线程记 close_warnings + close_incomplete 事件 + 幂等（8 项）
 tests/check_event_bus.py  EventBus 丢事件统计：满队列丢弃计数 + stats 快照 + 发布不阻塞 + 退订（11 项）
 tests/check_arg_validation.py  命令参数校验：未知键/拼写错报错 + enum/min/max/min_len/max_len + 类型收敛 + BUS_STRICT_ARGS=0 兼容开关（13 项）
 tests/check_reload_race.py  热重载并发竞态：锁外加载期间 activate(B)/deactivate 不覆盖当前 executor + 新 Worker 关闭无泄漏（10 项）

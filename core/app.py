@@ -146,6 +146,7 @@ class App:
         self._loop_last_error: str | None = None
         self.started_at = time.time()
         self._closed = False
+        self.close_warnings: list[str] = []   # close() 时未能退出的线程名，供诊断
         self._register_commands()
 
     # ---------- 会话 ----------
@@ -1714,13 +1715,21 @@ class App:
         self._closed = True
         self._timer_stop.set()
         self._loop_stop.set()
+        self.close_warnings.clear()
         for thread in (self._timer_thread, self._loop_thread):
             if thread is not None and thread.is_alive() and thread is not threading.current_thread():
                 try:
                     thread.join(timeout=1.0)
                 except RuntimeError:     # pragma: no cover - 线程尚未启动
                     pass
+                # join 超时不静默：记录未退出的线程，供 status/诊断查看
+                if thread.is_alive():
+                    self.close_warnings.append(thread.name)
         for sess in self.sessions.values():
             sess.close()                 # 只断连接，保持 session.close 原有语义
             sess.scripts.close()         # 显式释放 Worker + Job 句柄
-        self.events.publish({"type": "app", "event": "closed"})
+        if self.close_warnings:
+            self.events.publish({"type": "app", "event": "close_incomplete",
+                                 "threads": list(self.close_warnings)})
+        self.events.publish({"type": "app", "event": "closed",
+                             "threads_left": list(self.close_warnings)})
