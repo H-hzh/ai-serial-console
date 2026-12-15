@@ -515,6 +515,7 @@ rpc.py call modbus.map.put '{"slave":1,"registers":{"0":{"name":"温度1","unit"
 ```
 core/bus.py           命令总线（命令表 / 三级风险 / 审计）+ 事件总线
 core/frames.py        帧模型、环形缓冲（默认 10000，可调）、断帧策略（gap + 规则双模式）
+core/waveform.py      实时波形数据层（按会话/字段环形缓冲、嵌套数值展开，纯 Python 无 Qt）
 core/framing.py       帧定界规则模型（帧头/长度/帧尾/校验）+ 内置协议模板
 core/serial_mgr.py    串口读写线程，唯一持有 pyserial 句柄
 core/scripts.py       脚本引擎（加载 / 校验 / 回放 / 热重载 / 超时熔断 / 隔离模式）
@@ -553,6 +554,8 @@ tests/check_script_isolation.py  进程隔离 Phase 2：主进程零 exec + vali
 tests/check_script_job.py  Windows Job Object 加固：回读/实测 + 孙进程清理（闸门去竞态）+ strict 故障注入 + 生命周期清理 + 配置透传（44 项）
 tests/check_ipc_bounds.py  IPC 有界读取与边界：超长行读阶段阻断 + Worker 拒绝 + 宿主标记故障 + 正好 MAX / MAX+1 带换行 / 多字节 UTF-8 按字节超限（12 项）
 tests/check_multisession_close.py  多会话退出清理：多 Session 独立 Worker + 部分连接 + 定时器/宏循环线程，App.close 全释放且幂等（9 项）
+tests/check_waveform.py  波形数据层：数值筛选 + 有界环形缓冲 + 多会话隔离 + 嵌套 list/dict 展开 + 深度截断 + 清空/快照（26 项）
+tests/check_waveform_ui.py  实时波形 UI：波形页 + 通道发现 + 勾选出曲线 + 点数上限 + 冻结/清空 + 温度 8 路通道（13 项）
 tests/check_net_init.py  NetManager 初始化：首次 link.connect(TCP/UDP) 不预置 framing 成功 + open 前 framing_status 不抛 + 既有路径不破坏（8 项）
 tests/check_agent_choices.py  AI 异常响应：空/非列表 choices + 缺 message 转结构化 error，正常 reply 不变（5 项）
 tests/check_mcp_snapshot.py  MCP snapshot：命令失败返回结构化错误而非 KeyError，正常路径不变（5 项）
@@ -590,6 +593,8 @@ python tests/check_script_isolation.py # 脚本进程隔离 Phase 2 24 项（业
 python tests/check_script_job.py       # Windows Job Object 内存/CPU/进程树 44 项
 python tests/check_ipc_bounds.py       # IPC 有界读取与边界 12 项
 python tests/check_multisession_close.py  # 多会话退出清理 9 项
+python tests/check_waveform.py         # 波形数据层 26 项
+python tests/check_waveform_ui.py      # 实时波形 UI 13 项
 python tests/check_net_init.py         # NetManager 首次连接初始化 8 项
 python tests/check_agent_choices.py    # AI 异常 choices 响应防护 5 项
 python tests/check_mcp_snapshot.py     # MCP snapshot 失败解包防护 5 项

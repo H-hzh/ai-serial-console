@@ -1,0 +1,144 @@
+"""实时波形 UI 验证：灌帧 → 通道自动发现 → 勾选 → 曲线数据点 → 控件行为。
+
+用 offscreen 平台跑，不需要显示器：
+    python tests/check_waveform_ui.py
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QListWidgetItem  # noqa: E402
+
+from core.app import App  # noqa: E402
+from ui.main_window import MainWindow  # noqa: E402
+
+checks: list[tuple[str, bool, str]] = []
+
+
+def ck(label: str, ok: bool, detail: str = "") -> None:
+    checks.append((label, bool(ok), detail))
+
+
+def main() -> int:
+    qapp = QApplication.instance() or QApplication([])
+    core = App()
+    w = MainWindow(core)
+    w.resize(1280, 800)
+    w.show()
+    qapp.processEvents()
+
+    # 定位波形页（原「协议解析」占位改为「实时波形」）
+    wave_idx = next((i for i in range(w.tabs.count())
+                     if "波形" in w.tabs.tabText(i)), -1)
+    ck("存在实时波形页", wave_idx >= 0, f"tabs={[w.tabs.tabText(i) for i in range(w.tabs.count())]}")
+    ck("波形页控件齐备",
+       all(hasattr(w, n) for n in ("wave_chart", "wave_view", "wave_channel_list",
+                                   "wave_points", "wave_pause", "wave_hint")))
+
+    # 激活解析脚本，灌入带数值字段的帧（ef_demo 要求帧长 >= 10）
+    core.bus.call("script.activate", {"name": "ef_demo"}, source="test")
+
+    def feed(i: int) -> None:
+        raw = bytes([0xEF, 0xEF, 0x04, 0x01, 0x02, i & 0xFF,
+                     0x00, (i * 3) & 0xFF, 0x11, 0x22])
+        core._on_frame_for("default", raw, "loop://")
+
+    for i in range(12):
+        feed(i)
+    w._pump()
+    qapp.processEvents()
+
+    session = "default"
+    ck("数据层收到数值帧", sum(w.wave.counts().values()) >= 12,
+       str(w.wave.counts()))
+    ck("通道列表自动发现字段", len(w.wave.fields_for(session)) >= 1,
+       str(w.wave.fields_for(session)))
+
+    # 切到波形页并勾选一个通道
+    w.tabs.setCurrentIndex(wave_idx)
+    w.wave_channel_list.blockSignals(False)
+    if w.wave_channel_list.count() == 0:
+        w._wave_sync_channels()
+    qapp.processEvents()
+    ck("通道列表非空", w.wave_channel_list.count() >= 1,
+       str([w.wave_channel_list.item(i).text() for i in range(w.wave_channel_list.count())]))
+
+    first = w.wave_channel_list.item(0)
+    first.setSelected(True)
+    qapp.processEvents()
+    w._wave_flush(force=True)
+    qapp.processEvents()
+    ck("勾选后生成曲线 series", len(w._wave_series) >= 1, str(list(w._wave_series)))
+    series = next(iter(w._wave_series.values()))
+    ck("曲线含数据点", series.count() >= 1, f"count={series.count()}")
+
+    # 点数上限：设为允许的最小值 10 后重绘，曲线点数应被截到 10（原 12）
+    w.wave_points.setValue(10)
+    qapp.processEvents()
+    series = next(iter(w._wave_series.values()))
+    ck("点数上限生效", series.count() == 10, f"count={series.count()}")
+
+    # 冻结：再灌帧不应改变曲线点数
+    w.wave_pause.setChecked(False)
+    frozen = next((b for b in w.findChildren(type(w.btn_send))
+                   if b.text() == "冻结/继续"), None)
+    ck("找到冻结按钮", frozen is not None)
+    if frozen is not None:
+        frozen.setChecked(True)
+        qapp.processEvents()
+        before = series.count()
+        for i in range(20):
+            feed(i + 30)
+        w._pump()
+        qapp.processEvents()
+        w._wave_flush(force=True)
+        qapp.processEvents()
+        ck("冻结时曲线不更新", series.count() == before, f"{before}->{series.count()}")
+        frozen.setChecked(False)
+        qapp.processEvents()
+
+    # 真实温度脚本：values[] 里 8 路值应展开为可勾选通道
+    import struct
+    core.bus.call("script.activate", {"name": "ff8_u32_parser"}, source="test")
+    for i in range(8):
+        vals = [4930000 + i * 2000 + j * 1000 for j in range(8)]
+        raw = (b"\xff\xff\xff\xf1"
+               + b"".join(struct.pack(">I", v) for v in vals)
+               + b"\xff\xff\xff\xff")
+        core._on_frame_for("default", raw, "loop://")
+    w._pump()
+    qapp.processEvents()
+    temp_fields = w.wave.fields_for("default")
+    ck("温度脚本 8 路值展开为通道",
+       sum(1 for f in temp_fields if f.startswith("values[") and f.endswith(".s32")) == 8,
+       str([f for f in temp_fields if "s32" in f][:10]))
+
+    # 清空
+    w._wave_clear()
+    qapp.processEvents()
+    ck("清空后数据层为空", w.wave.counts() == {}, str(w.wave.counts()))
+
+    # 主题切换不崩且刷新配色
+    w._toggle_theme()
+    qapp.processEvents()
+    ck("主题切换后波形仍可用", w.theme == "light" and hasattr(w, "wave_chart"))
+
+    w.close()
+    core.close()
+
+    passed = sum(1 for _, ok, _ in checks if ok)
+    for label, ok, detail in checks:
+        print(f"{'PASS' if ok else 'FAIL'} {label}" + (f" :: {detail}" if detail else ""))
+    print(f"{len(checks)} checks, {passed} passed, {len(checks) - passed} failed")
+    return 0 if passed == len(checks) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -13,22 +13,26 @@ from collections import deque
 from html import escape as html_escape
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QPoint, QSize, Qt, QTimer
+from PySide6.QtCore import QByteArray, QPoint, QPointF, QSize, Qt, QTimer
 from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPixmap,
                           QShortcut, QTextCharFormat, QTextCursor, QTextDocument)
+from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
-    QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QGraphicsDropShadowEffect,
-    QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStatusBar,
-    QTabWidget, QTableWidget, QTableWidgetItem, QTextBrowser, QTextEdit, QToolButton,
-    QVBoxLayout, QWidget,
+    QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QGraphicsDropShadowEffect,
+    QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
+    QSpinBox, QSplitter, QStatusBar, QTabWidget, QTableWidget, QTableWidgetItem,
+    QTextBrowser, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 from agent.llm import AgentLoop, LLMConfig
+from core.waveform import WaveformStore
 
 BAUDS = ["9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600"]
+# 波形通道配色（深浅主题通用，按主题微调对比度）
+_WAVE_COLORS = ["#4d8dff", "#2fd47a", "#f5b74a", "#f06a6a", "#9a7bff", "#2ed7c2"]
 KINDS = ["串口", "TCP 客户端", "TCP 服务端", "UDP"]
 CHECKSUMS = ["crc16_modbus", "crc16_ccitt", "crc8", "lrc", "sum8", "sum16", "xor8"]
 RX_CACHE = 800
@@ -472,6 +476,13 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._pump)
         self.timer.start(60)
 
+        # 实时波形数据层与刷新定时器（批量刷新，避免每帧重绘）
+        self.wave = WaveformStore(capacity=2000)
+        self.wave_dirty = False
+        self.wave_timer = QTimer(self)
+        self.wave_timer.timeout.connect(self._wave_flush)
+        self.wave_timer.start(150)
+
     # ---------------- 布局 ----------------
     def _build_topbar(self) -> QWidget:
         """顶栏：品牌 + 连接徽章 + 主题切换 + 设置（对齐效果图 topbar）。"""
@@ -528,6 +539,8 @@ class MainWindow(QMainWindow):
                 w.setStyleSheet(f"color:{v['txt2']};font-size:11px;")
         # 深/浅色下更新富文本接收区的前景色
         self._rerender_rx()
+        # 波形图配色随主题切换
+        self._wave_apply_theme()
 
     def _toggle_nav_modules(self) -> None:
         """点「工作空间」标题折叠 / 展开导航模块，箭头随状态变。"""
@@ -1002,7 +1015,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_rx_page(), "实时终端")
         self.tabs.addTab(self._build_macro_page(), "扩展命令")
-        self.tabs.addTab(self._build_rx_page_placeholder(), "协议解析")
+        self.tabs.addTab(self._build_wave_page(), "实时波形")
         lay.addWidget(self.tabs, 1)
 
         # 帧详情面板（对齐效果图 detail）
@@ -1011,16 +1024,92 @@ class MainWindow(QMainWindow):
         lay.addWidget(self._build_sendbar())
         return box
 
-    def _build_rx_page_placeholder(self) -> QWidget:
-        """协议解析页：复用接收区控件不可行（单实例），放说明与入口。"""
+    def _build_wave_page(self) -> QWidget:
+        """实时波形页：把解析字段里的数值画成多通道曲线。"""
         page = QWidget()
         lay = QVBoxLayout(page)
-        tip = QLabel("协议解析在「实时终端」页的解析结果列完成。\n"
-                     "这里可用脚本 + 规则断帧解析协议；点左侧「设备配置 → 断帧 规则…」配置协议结构。")
-        tip.setWordWrap(True)
-        tip.setStyleSheet("color:#8aa;padding:24px;font-size:13px;")
-        lay.addWidget(tip)
-        lay.addStretch(1)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+
+        # 控制条
+        bar = QHBoxLayout()
+        bar.addWidget(QLabel("通道"))
+        self.wave_channel_list = QListWidget()
+        self.wave_channel_list.setObjectName("waveChannels")
+        self.wave_channel_list.setSelectionMode(QListWidget.SelectionMode.MultiSelection)
+        self.wave_channel_list.setMaximumHeight(58)
+        self.wave_channel_list.setMinimumWidth(160)
+        self.wave_channel_list.itemSelectionChanged.connect(self._wave_flush_force)
+        bar.addWidget(self.wave_channel_list, 2)
+
+        bar.addWidget(QLabel("点数"))
+        self.wave_points = QSpinBox()
+        self.wave_points.setRange(10, 2000)
+        self.wave_points.setValue(200)
+        self.wave_points.valueChanged.connect(self._wave_flush_force)
+        bar.addWidget(self.wave_points)
+
+        self.wave_pause = QCheckBox("暂停")
+        self.wave_pause.toggled.connect(self._on_wave_pause)
+        bar.addWidget(self.wave_pause)
+
+        btn_clear = QPushButton("清空")
+        btn_clear.setToolTip("清空所有波形数据")
+        btn_clear.clicked.connect(self._wave_clear)
+        bar.addWidget(btn_clear)
+
+        btn_snap = QPushButton("冻结/继续")
+        btn_snap.setToolTip("冻结当前画面便于观察，再点恢复实时")
+        btn_snap.setCheckable(True)
+        btn_snap.toggled.connect(self._on_wave_freeze)
+        bar.addWidget(btn_snap)
+        bar.addStretch(1)
+        lay.addLayout(bar)
+
+        # Y 轴范围（自动 / 手动）
+        ybar = QHBoxLayout()
+        self.wave_auto_y = QCheckBox("自动Y轴")
+        self.wave_auto_y.setChecked(True)
+        self.wave_auto_y.toggled.connect(self._on_wave_auto_y)
+        ybar.addWidget(self.wave_auto_y)
+        ybar.addWidget(QLabel("最小"))
+        self.wave_ymin = QDoubleSpinBox()
+        self.wave_ymin.setRange(-1e9, 1e9)
+        self.wave_ymin.setValue(0.0)
+        self.wave_ymin.setEnabled(False)
+        self.wave_ymin.valueChanged.connect(self._wave_flush_force)
+        ybar.addWidget(self.wave_ymin)
+        ybar.addWidget(QLabel("最大"))
+        self.wave_ymax = QDoubleSpinBox()
+        self.wave_ymax.setRange(-1e9, 1e9)
+        self.wave_ymax.setValue(100.0)
+        self.wave_ymax.setEnabled(False)
+        self.wave_ymax.valueChanged.connect(self._wave_flush_force)
+        ybar.addWidget(self.wave_ymax)
+        ybar.addStretch(1)
+        lay.addLayout(ybar)
+
+        # 图表
+        self.wave_chart = QChart()
+        self.wave_chart.setTitle("实时波形 · 解析字段数值随时间变化")
+        self.wave_chart.legend().setVisible(True)
+        self.wave_chart.legend().setAlignment(Qt.AlignmentFlag.AlignBottom)
+        self.wave_axis_x = QValueAxis()
+        self.wave_axis_x.setTitleText("采样序号")
+        self.wave_axis_y = QValueAxis()
+        self.wave_axis_y.setTitleText("数值")
+        self.wave_chart.addAxis(self.wave_axis_x, Qt.AlignmentFlag.AlignBottom)
+        self.wave_chart.addAxis(self.wave_axis_y, Qt.AlignmentFlag.AlignLeft)
+        self.wave_view = QChartView(self.wave_chart)
+        self.wave_view.setRenderHint(QPainter.RenderHint.Antialiasing)
+        lay.addWidget(self.wave_view, 1)
+
+        self.wave_hint = QLabel("等待数据：先连接设备并激活解析脚本，数值字段会自动绘制。")
+        self.wave_hint.setStyleSheet("color:#8aa;padding:4px;")
+        lay.addWidget(self.wave_hint)
+        self._wave_series: dict[str, QLineSeries] = {}
+        self._wave_frozen = False
+        self._wave_apply_theme()
         return page
 
     def _build_detail(self) -> QWidget:
@@ -1362,6 +1451,9 @@ class MainWindow(QMainWindow):
             if kind == "rx":
                 self.rx_cache.append(event)
                 self._remember_src(event)
+                # 喂入波形数据层（暂停只影响列表显示，不影响采集）
+                if self.wave.feed_event(event):
+                    self.wave_dirty = True
                 if not self.chk_pause.isChecked() and self._pass_filter(event):
                     self._append_rx(event)
             elif kind == "link":
@@ -1395,6 +1487,142 @@ class MainWindow(QMainWindow):
                 self._append_ai(f"（{result.rounds} 轮，{result.elapsed_ms} ms，工具调用 {len(result.tool_calls)} 次）",
                                 color="#888")
         self._update_stats()
+
+    # ---------------- 实时波形 ----------------
+    def _wave_apply_theme(self) -> None:
+        """按当前主题设置图表背景/轴/图例颜色。"""
+        if not hasattr(self, "wave_chart"):
+            return
+        v = _THEME_VARS[self.theme]
+        self.wave_chart.setBackgroundBrush(QColor(v["panel"]))
+        self.wave_chart.setTitleBrush(QColor(v["txt2"]))
+        for axis in (self.wave_axis_x, self.wave_axis_y):
+            axis.setLabelsColor(QColor(v["txt2"]))
+            axis.setTitleBrush(QColor(v["txt2"]))
+            axis.setGridLineColor(QColor(v["line2"]))
+        self.wave_chart.legend().setLabelColor(QColor(v["txt2"]))
+
+    def _wave_sync_channels(self) -> None:
+        """把出现过的数值字段同步到通道列表（保留已勾选状态）。"""
+        if not hasattr(self, "wave_channel_list"):
+            return
+        session = self._active_session_name()
+        fields = self.wave.fields_for(session) if session else []
+        selected = {self.wave_channel_list.item(i).text()
+                    for i in range(self.wave_channel_list.count())
+                    if self.wave_channel_list.item(i).isSelected()}
+        # 显示名用 "会话/字段" 以区分同名；内部从 text 反查
+        names = [f"{session}/{f}" for f in fields] if session else []
+        current = {self.wave_channel_list.item(i).text()
+                   for i in range(self.wave_channel_list.count())}
+        if set(names) == current:
+            return
+        self.wave_channel_list.blockSignals(True)
+        self.wave_channel_list.clear()
+        for name in names:
+            item = QListWidgetItem(name)
+            # 保留勾选：名字一致或旧选中字段名匹配
+            if name in selected or (session and name.split("/", 1)[-1] in selected):
+                item.setSelected(True)
+            self.wave_channel_list.addItem(item)
+        self.wave_channel_list.blockSignals(False)
+
+    def _active_session_name(self) -> str:
+        """当前会话名（App 里 _active_session 是键）。"""
+        return str(getattr(self.app, "_active_session", "") or "")
+
+    def _selected_channels(self) -> list[tuple[str, str]]:
+        """返回勾选的 (会话, 字段) 通道键。"""
+        out: list[tuple[str, str]] = []
+        for i in range(self.wave_channel_list.count()):
+            item = self.wave_channel_list.item(i)
+            if item.isSelected() and "/" in item.text():
+                sess, field = item.text().split("/", 1)
+                out.append((sess, field))
+        return out
+
+    def _wave_flush_force(self, *_args) -> None:
+        """控件变化时强制重绘（忽略 dirty / 暂停标志）。"""
+        self.wave_dirty = True
+        self._wave_flush(force=True)
+
+    def _on_wave_pause(self, checked: bool) -> None:
+        self.wave_pause.setText("已暂停" if checked else "暂停")
+
+    def _on_wave_auto_y(self, checked: bool) -> None:
+        if hasattr(self, "wave_ymin"):
+            self.wave_ymin.setEnabled(not checked)
+            self.wave_ymax.setEnabled(not checked)
+        self._wave_flush_force()
+
+    def _on_wave_freeze(self, checked: bool) -> None:
+        self._wave_frozen = checked
+
+    def _wave_clear(self) -> None:
+        self.wave.clear()
+        self.wave_dirty = True
+        self._wave_flush(force=True)
+
+    def _wave_flush(self, force: bool = False) -> None:
+        """把数据层的采样点刷到图表；仅在 dirty 且未冻结时重绘。"""
+        if not hasattr(self, "wave_chart"):
+            return
+        if self._wave_frozen:
+            return
+        if not force and not self.wave_dirty:
+            return
+        self.wave_dirty = False
+        self._wave_sync_channels()
+
+        channels = self._selected_channels()
+        limit = self.wave_points.value()
+        # 清掉不再勾选或已无数据的 series
+        wanted = set(channels)
+        for key, series in list(self._wave_series.items()):
+            if key not in wanted:
+                self.wave_chart.removeSeries(series)
+                del self._wave_series[key]
+
+        ymin_all, ymax_all = None, None
+        max_len = 1
+        for idx, (sess, field) in enumerate(channels):
+            points = self.wave.points(sess, field, limit=limit)
+            if not points:
+                continue
+            series = self._wave_series.get((sess, field))
+            if series is None:
+                series = QLineSeries()
+                series.setName(f"{sess}/{field}")
+                color = _WAVE_COLORS[idx % len(_WAVE_COLORS)]
+                pen = series.pen()
+                pen.setColor(QColor(color))
+                pen.setWidthF(2.0)
+                series.setPen(pen)
+                self.wave_chart.addSeries(series)
+                # 轴已在 _build_wave_page 加入 chart，这里把 series 绑到轴
+                series.attachAxis(self.wave_axis_x)
+                series.attachAxis(self.wave_axis_y)
+                self._wave_series[(sess, field)] = series
+            series.replace([QPointF(float(i), p[1]) for i, p in enumerate(points)])
+            vals = [p[1] for p in points]
+            lo, hi = min(vals), max(vals)
+            ymin_all = lo if ymin_all is None else min(ymin_all, lo)
+            ymax_all = hi if ymax_all is None else max(ymax_all, hi)
+            max_len = max(max_len, len(points))
+
+        self.wave_hint.setVisible(not self._wave_series)
+        if ymin_all is None:
+            self.wave_axis_x.setRange(0, 10)
+            self.wave_axis_y.setRange(0, 100)
+            return
+        self.wave_axis_x.setRange(0, max(1, max_len - 1))
+        if self.wave_auto_y.isChecked():
+            pad = (ymax_all - ymin_all) * 0.05 or 1.0
+            self.wave_axis_y.setRange(ymin_all - pad, ymax_all + pad)
+        else:
+            lo, hi = self.wave_ymin.value(), self.wave_ymax.value()
+            if hi > lo:
+                self.wave_axis_y.setRange(lo, hi)
 
     # ---------------- 接收区渲染 ----------------
     def _src_label(self, event: dict) -> str:
