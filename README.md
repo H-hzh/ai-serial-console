@@ -195,6 +195,8 @@ python tools/rpc.py call port.close '{}' --danger
 
 危险命令默认被总线拦下，必须显式授权。加新命令只改 `core/app.py`，三路客户端自动获得能力。
 
+**审计落盘**：每次命令调用（成功/失败/危险拦截都一样）由 `CommandBus` 追加一行 JSON 到 `logs/audit.log`（JSONL，`{ts, source, name, args, ok, error?}`），内存也保留最近 800 条供 `app.audit` / `GET /audit` 查询。落盘时参数名含 token/password/api-key 等的值打码为 `***`（内存查询仍是原值）；写盘失败静默跳过，不影响命令；文件超 2MB 轮转为 `audit.log.1`。`logs/` 已加入 `.gitignore`，不进版本库。
+
 ## 连接类型
 
 同一套收发/解析/脚本能力，底层换传输即可，命令名不变（`send` / `query` / `frames.*` 通用）：
@@ -291,11 +293,13 @@ rpc.py call profile.import '{"path":"exports/profile-现场柜A.json"}'
 
 **整体布局**（对齐 `tests/ui_mockup_v2.html` 效果图）：顶栏（品牌 + 连接徽章 + 主题切换 + AI 控制 + 设置）；左侧导航栏（工作台 / 协议解析 / 命令集 / 设备配置 / AI 助手 / 审计日志）+ 设备状态卡片 + 固定的「会话 / 配置」组（含 保存 / 套用 / 删除）+ 可滚动的连接参数区；中间三标签工作区（实时终端 / 扩展命令 / 实时波形）+ 帧详情面板 + 底部发送区；右侧可收缩 AI 面板。深色为默认主题，点顶栏「◐ 浅色」切换深/浅。
 
-**实时波形**（中间「实时波形」页）：把解析脚本 `parse()` 输出里的**数值字段**画成多通道曲线，X 轴为采样序号、Y 轴自动缩放。左侧导航栏的「协议解析」入口同样进入此页。
+**实时波形**（中间「实时波形」页）：把解析脚本 `parse()` 输出里的**数据数值**画成多通道曲线，X 轴为采样序号、Y 轴自动缩放。左侧导航栏的「协议解析」入口同样进入此页。
 - 数据来源：`rx` 事件的 `frame.fields`，由当前激活的解析脚本产生——**先激活脚本才有通道**。
-- 嵌套字段会展开：`values[0].s32`、`extra.ch_a` 这类路径都可选，温度脚本的 8 路值（`values[i].s32`）直接就是 8 条曲线。
+- **画什么由脚本声明**：脚本在 `parse()` 返回里加 `_wave = {"通道名": 数值}`，波形页只画这里列出的通道，通道名和数值都由脚本决定（与解析文本一致）。这样帧元数据（`len`/`frame_count`/`offset`/`extra_bytes`/`frames[0].len`）、通道号 `ch`、未选中的 `u32`/`f32` 表示都不会混进波形；`s32`/`u32`/`f32` 用哪个由脚本自己的显示模式（如 `ADC_VALUE_MODE`）决定。没有 `_wave` 的老脚本回退到"展开所有数值字段"，保持兼容。
+- 通道名示例：FF8 脚本声明 `dout1`~`dout8`（8 路 ADC 按 `ADC_VALUE_MODE` 取值）；温度脚本 `a`~`h`（℃）；漏水脚本只画报警段米位；`w2l8ws` 用 `T1`/`Q1`/`H1` 等 tag。
+- **颜色由脚本或默认配色决定**：脚本可在 `parse()` 返回里加 `_wave_colors = {"通道名": "#rrggbb"}` 给通道指定颜色（只接受合法 hex，大小写归一），运行中改色即时生效；未声明的通道按"首次出现顺序"从 UI 默认调色板取色——默认 8 色，且颜色绑定通道而非勾选顺序，取消勾选不会让其余通道颜色整体前移。深色/浅主题只改图表背景/坐标轴/图例，曲线颜色不变。
 - 只画 `int`/`float`（排除 bool 与字符串），NaN/Inf 忽略；每通道有界环形缓冲（默认 2000 点），长时间运行不涨内存。
-- 控件：通道多选（自动发现已出现的数值字段）、点数上限、暂停（只停显示不停采集）、清空、冻结快照、自动/手动 Y 轴；配色随深/浅主题切换。
+- 控件：通道多选（自动发现脚本声明的通道）、点数上限、暂停（只停显示不停采集）、清空、冻结快照、自动/手动 Y 轴；配色随深/浅主题切换。
 - 数据层在 `core/waveform.py`（纯 Python、无 Qt 依赖），UI 只负责渲染；150ms 批量刷新，不逐帧重绘。
 
 **首次运行自适应**：窗口默认尺寸以 **2560×1600 屏幕下的 1642×1417** 为基准换算比例（宽 64.14% / 高 88.56%），在当前屏幕上按该比例打开，最小 960×560；首次显示时在可用区域居中。注意：Qt 在 `show()` 时会先按布局最小约束把窗口压到 `minimumSize`，所以在 `showEvent` 里 `super().showEvent()` 之后会再 `resize()` 回目标比例尺寸，避免窗口只开成 960×645。左栏默认按**最小可用宽度**打开（约 380px，够放配置表单且不出现横向滚动条），窗口拉伸时增量全给中间工作区；「会话 / 配置」组固定在滚动区上方（固定高度，窗口变矮时优先压缩下方滚动区），会话下拉与保存/套用/删除按钮一开窗口就可见；AI 拉手按「帧操作行 / 发送区」的实际位置向上避让，不再按窗口百分比盲定位而遮挡「清缓冲」按钮。启动时不再有 `Unknown property top-margin` / `QFont::setPointSize -1` 警告（QSS 已去除非法属性，全局字体改用 `9pt`，避免 `px` 让 `pointSize()` 变成 -1）。
@@ -417,8 +421,9 @@ python runsd.py --serve --script-isolation thread   # 回退到宿主线程（�
 | `tests/check_script_job.py` | Windows Job Object 硬限制：内存/CPU 回读与实测 + 孙进程随 Job 清理（闸门消除启动竞态）+ strict 故障注入 + 降级状态 + 生命周期清理 + 配置透传（44 项） |
 | `tests/check_ipc_bounds.py` | IPC 有界读取与边界：超长行读阶段阻断（只消费 limit+1 字符）+ Worker 回 INVALID 并退出 + 宿主标记协议故障 + 正好 MAX 字节被接受 / MAX+1 带换行被拒 / 多字节 UTF-8 按字节超限（12 项） |
 | `tests/check_multisession_close.py` | 多会话退出清理：多 Session 各自激活独立 Worker、部分连接 UDP、定时器/宏循环线程运行中，App.close() 一次释放全部 Worker/连接/线程且幂等（9 项） |
-| `tests/check_waveform.py` | 波形数据层：数值筛选（bool/字符串/NaN 排除）+ 有界环形缓冲 + 多会话隔离 + 嵌套 list/dict 展开 + 深度截断 + 清空/快照（26 项） |
-| `tests/check_waveform_ui.py` | 实时波形 UI：波形页构建 + 通道自动发现 + 勾选出曲线 + 点数上限 + 冻结/清空 + 主题切换 + 温度脚本 8 路通道展开（13 项） |
+| `tests/check_audit_log.py` | 审计落盘：JSONL 追加 + 字段完整 + 失败/危险拦截留痕 + 敏感参数脱敏（含连字符键）+ 内存不脱敏 + 写盘失败旁路 + 超限轮转 + 未配置不落盘（16 项） |
+| `tests/check_waveform.py` | 波形数据层：数值筛选（bool/字符串/NaN 排除）+ 有界环形缓冲 + 多会话隔离 + 嵌套 list/dict 展开 + 深度截断 + 清空/快照 + `_wave` 脚本声明（只画声明通道、排除元数据、回退兼容）+ `_wave_colors` 配色（hex 校验、改色、清空、首次出现序号）（40 项） |
+| `tests/check_waveform_ui.py` | 实时波形 UI：波形页构建 + 通道自动发现 + 勾选出曲线 + 点数上限 + 冻结/清空 + 主题切换 + 脚本 `_wave` 8 路通道且不含元数据 + 脚本色写入 pen + 默认 8 色调色板（18 项） |
 | `tests/check_net_init.py` | NetManager 初始化：首次 link.connect(TCP/UDP) 不预置 framing 也成功 + open 前 framing_status 不抛 + 既有 framing.set 路径不破坏（8 项） |
 | `tests/check_agent_choices.py` | AI 异常响应：空/非列表 choices 与缺 message 转结构化 error + 正常 reply 不受影响（5 项） |
 | `tests/check_mcp_snapshot.py` | MCP snapshot：命令失败时返回结构化错误而非 KeyError + 正常路径不变（5 项） |

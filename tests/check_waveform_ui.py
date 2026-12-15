@@ -14,10 +14,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QListWidgetItem  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from core.app import App  # noqa: E402
-from ui.main_window import MainWindow  # noqa: E402
+from ui.main_window import MainWindow, _WAVE_COLORS  # noqa: E402
 
 checks: list[tuple[str, bool, str]] = []
 
@@ -116,9 +116,31 @@ def main() -> int:
     w._pump()
     qapp.processEvents()
     temp_fields = w.wave.fields_for("default")
-    ck("温度脚本 8 路值展开为通道",
-       sum(1 for f in temp_fields if f.startswith("values[") and f.endswith(".s32")) == 8,
-       str([f for f in temp_fields if "s32" in f][:10]))
+    ck("温度脚本 8 路值展开为通道（脚本 _wave 声明）",
+       sum(1 for f in temp_fields if f.startswith("dout") and f[4:].isdigit()) == 8,
+       str([f for f in temp_fields if f.startswith("dout")]))
+    ck("_wave 通道不含帧元数据/其它表示",
+       not ({"len", "frame_count", "offset", "extra_bytes"} & set(temp_fields)),
+       str(temp_fields[:12]))
+
+    # 脚本声明的 _wave_colors 应覆盖 UI 默认色（ff8 脚本给 dout1 蓝色 #4d8dff）
+    for i in range(w.wave_channel_list.count()):
+        w.wave_channel_list.item(i).setSelected(False)
+    dout1_item = next((w.wave_channel_list.item(i)
+                       for i in range(w.wave_channel_list.count())
+                       if w.wave_channel_list.item(i).text() == "default/dout1"), None)
+    ck("通道列表含 dout1", dout1_item is not None)
+    if dout1_item is not None:
+        dout1_item.setSelected(True)
+        w._wave_flush(force=True)
+        qapp.processEvents()
+        ser = w._wave_series.get(("default", "dout1"))
+        ck("脚本色写入曲线 pen",
+           ser is not None and ser.pen().color().name().lower() == "#4d8dff",
+           ser.pen().color().name() if ser else "no series")
+    ck("默认调色板为 8 色", len(_WAVE_COLORS) == 8, str(_WAVE_COLORS))
+    ck("调色板均为合法 hex 颜色",
+       all(c.startswith("#") and len(c) == 7 for c in _WAVE_COLORS))
 
     # 清空
     w._wave_clear()

@@ -9,11 +9,21 @@ UI 只负责把这里的数据画成曲线，不参与数据筛选与存储。
   字符串 / None / 字典一律忽略，避免把状态码当数值画；
 - 通道键 = ``(会话名, 字段名)``，同名不同会话互不串数据；
 - 时间戳用帧自带的 ``ts``（字符串或数值均可原样保留），保证 X 轴与终端一致。
+
+通道来源（谁决定画什么）：
+- 解析脚本可在 ``fields["_wave"]`` 里显式声明 ``{通道名: 数值}``，
+  只画这些通道。通道名与数值都由脚本决定（脚本最清楚哪些是数据、
+  该用 s32 还是温度值），帧元数据 / 未选中的表示不会再混进波形；
+- 解析脚本还可在 ``fields["_wave_colors"]`` 里声明 ``{通道名: "#rrggbb"}``
+  指定曲线颜色；未声明的通道由 UI 按"首次出现顺序"分配默认色，
+  因此取消勾选不会让后面通道的颜色整体前移；
+- 没有 ``_wave`` 的老脚本回退到旧的"展开所有数值字段"行为，保持兼容。
 """
 
 from __future__ import annotations
 
 import math
+import re
 import threading
 from collections import deque
 from typing import Any, Iterable
@@ -26,6 +36,9 @@ class WaveformStore:
         self.capacity = max(1, int(capacity))
         self._channels: dict[tuple[str, str], deque[tuple[Any, float]]] = {}
         self._seen_fields: dict[str, set[str]] = {}
+        # 脚本声明的颜色 / 通道首次出现顺序（稳定配色，取消勾选不洗牌）
+        self._colors: dict[tuple[str, str], str] = {}
+        self._order: dict[str, dict[str, int]] = {}
         self._lock = threading.RLock()
 
     # ---------- 写入 ----------
@@ -45,21 +58,50 @@ class WaveformStore:
         session = str(event.get("session") or frame.get("session") or "默认")
         ts = frame.get("ts", "")
         added: list[tuple[str, str, Any, float]] = []
-        with self._lock:
+
+        # 脚本显式声明的波形通道：只画 _wave 里的 {名称: 数值}。
+        # 值是 dict 时同样支持嵌套（脚本想给通道分组时可传 {"grp": {...}}）。
+        declared = fields.get("_wave")
+        if isinstance(declared, dict) and declared:
+            pairs: list[tuple[str, float]] = []
+            for name, raw in declared.items():
+                if str(name).startswith("_"):
+                    continue
+                pairs.extend(_flatten_values(str(name), raw))
+        else:
+            # 兼容未声明 _wave 的旧脚本：展开所有数值字段。
+            pairs = []
             for key, raw in fields.items():
                 name = str(key)
                 if name.startswith("_"):
                     continue
-                # 顶层数值 + 嵌套数值都展开成通道（温度脚本把 8 路值放 values[]）
-                for path, value in _flatten_values(name, raw):
-                    ch = (session, path)
-                    buf = self._channels.get(ch)
-                    if buf is None:
-                        buf = deque(maxlen=self.capacity)
-                        self._channels[ch] = buf
-                    buf.append((ts, value))
-                    self._seen_fields.setdefault(session, set()).add(path)
-                    added.append((session, path, ts, value))
+                pairs.extend(_flatten_values(name, raw))
+
+        # 脚本声明的颜色：{通道名: "#rrggbb"}，只接受合法 hex 颜色串。
+        declared_colors = fields.get("_wave_colors")
+        colors_map: dict[str, str] = {}
+        if isinstance(declared_colors, dict):
+            for name, color in declared_colors.items():
+                key = str(name)
+                if key.startswith("_"):
+                    continue
+                if isinstance(color, str) and _COLOR_RE.match(color.strip()):
+                    colors_map[key] = color.strip().lower()
+
+        with self._lock:
+            order = self._order.setdefault(session, {})
+            for path, value in pairs:
+                ch = (session, path)
+                buf = self._channels.get(ch)
+                if buf is None:
+                    buf = deque(maxlen=self.capacity)
+                    self._channels[ch] = buf
+                    order.setdefault(path, len(order))  # 首次出现的稳定序号
+                buf.append((ts, value))
+                self._seen_fields.setdefault(session, set()).add(path)
+                added.append((session, path, ts, value))
+            for key, color in colors_map.items():
+                self._colors[(session, key)] = color
         return added
 
     # ---------- 读取 ----------
@@ -90,6 +132,20 @@ class WaveformStore:
         with self._lock:
             return {key: list(buf) for key, buf in self._channels.items()}
 
+    def color_for(self, session: str, field: str) -> str | None:
+        """脚本为该通道显式声明的颜色（#rrggbb），未声明返回 None。"""
+        with self._lock:
+            return self._colors.get((session, field))
+
+    def order_for(self, session: str, field: str) -> int:
+        """通道在该会话中首次出现的序号；未记录返回 0。
+
+        UI 用它在默认调色板里取色，颜色跟通道绑定而非勾选顺序，
+        取消/新增通道时已存在通道的颜色不会再整体前移。
+        """
+        with self._lock:
+            return self._order.get(session, {}).get(field, 0)
+
     # ---------- 维护 ----------
     def clear(self, session: str | None = None) -> None:
         """清空数据；给定会话时只清该会话，否则清全部。"""
@@ -97,15 +153,23 @@ class WaveformStore:
             if session is None:
                 self._channels.clear()
                 self._seen_fields.clear()
+                self._colors.clear()
+                self._order.clear()
                 return
             for key in [k for k in self._channels if k[0] == session]:
                 del self._channels[key]
+            for key in [k for k in self._colors if k[0] == session]:
+                del self._colors[key]
             self._seen_fields.pop(session, None)
+            self._order.pop(session, None)
 
     def counts(self) -> dict[tuple[str, str], int]:
         """各通道当前点数（诊断/测试用）。"""
         with self._lock:
             return {key: len(buf) for key, buf in self._channels.items()}
+
+
+_COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3}|[0-9a-fA-F]{8})$")
 
 
 def _as_number(value: Any) -> float | None:

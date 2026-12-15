@@ -5,6 +5,9 @@ __pycache__/
 .venv/
 venv/
 
+# 运行时审计日志（命令流水，含来源/参数，本地留档不上传）
+logs/
+
 # 测试数据：导出的 CSV/TXT/JSON（uid 校准原始数据、抓帧导出）
 exports/
 

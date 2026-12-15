@@ -38,6 +38,11 @@ SPECS = (
 
 VERIFY_TAIL = True         # 帧尾/校验不符时丢弃
 VALUES_PER_LINE = 4        # 每行显示几个通道
+
+# 波形通道配色（脚本显式声明，覆盖 UI 默认色）：8 路各一色。
+# 想换色直接改这里；顺序与通道出现顺序 dout1..dout8 / a..h 对应。
+WAVE_COLORS = ("#4d8dff", "#2fd47a", "#f5b74a", "#f06a6a",
+               "#9a7bff", "#2ed7c2", "#f2a93b", "#e86fb1")
 SHOW_HEX = True
 
 # ---- FF8（ADC）显示设置 ----
@@ -193,6 +198,33 @@ def _values_of(kind, chunk):
     return out["values"] if isinstance(out, dict) else out
 
 
+def _wave_of(kind, values):
+    """脚本声明给波形页的数据通道：只画真正要显示的那个值。
+
+    - ADC：按 ADC_VALUE_MODE 选 s32 / u32 / f32 之一，通道名用 dout1..dout8；
+    - 温度（PTC / EF）：用已换算好的 value（℃），通道名用 a..h；
+    - 无效值（None / NaN）不进波形。
+    """
+    out = {}
+    for v in values or []:
+        name = v.get("name") or ("ch%d" % v.get("ch", 0))
+        if kind == "adc32":
+            num = v.get(ADC_VALUE_MODE)
+        else:
+            num = v.get("value")
+        if isinstance(num, bool) or not isinstance(num, (int, float)):
+            continue
+        if num != num or abs(num) == float("inf"):
+            continue
+        out[name] = num
+    return out
+
+
+def _wave_colors_of(wave):
+    """按通道出现顺序给每个数据通道分配一个颜色（8 色循环）。"""
+    return {name: WAVE_COLORS[i % len(WAVE_COLORS)] for i, name in enumerate(wave)}
+
+
 def parse(raw: bytes):
     if not isinstance(raw, (bytes, bytearray)):
         return None
@@ -230,6 +262,10 @@ def parse(raw: bytes):
             if key in body:
                 fields[key] = body[key]
         fields["sum_ok"] = body["sum"] == body["sum_calc"]
+    # 波形通道由脚本显式声明：只画显示用的那一个值，帧元数据/其它表示不画。
+    # 同时声明每个通道的颜色（8 路各一色），波形页优先用它而非默认配色。
+    fields["_wave"] = _wave_of(kind, fields["values"])
+    fields["_wave_colors"] = _wave_colors_of(fields["_wave"])
     return fields
 
 

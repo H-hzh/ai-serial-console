@@ -34,6 +34,7 @@ HOSTS_FILE = PROFILE_DIR / "net_hosts.json"
 HISTORY_FILE = PROFILE_DIR / "send_history.json"
 PROFILES_FILE = PROFILE_DIR / "sessions.json"
 SETTINGS_FILE = PROFILE_DIR / "settings.json"
+AUDIT_LOG = ROOT / "logs" / "audit.log"
 FRAME_KB = 7.14          # 单帧实测内存占用（含解析字段）
 MAX_SCRIPT_BYTES = 256 * 1024   # 导入脚本源码上限，挡住超大/恶意 payload
 MAX_PROFILE_BYTES = 1 * 1024 * 1024  # 导入配置文件上限
@@ -123,7 +124,7 @@ class App:
         # None = 由 ScriptEngine 按 SERIAL_SCRIPT_ISOLATION 决定（默认 process）
         self.script_isolation = isolation
         self.script_job_limits = (job_limits or JobLimits.from_env()).normalized()
-        self.bus = CommandBus()
+        self.bus = CommandBus(audit_log=AUDIT_LOG)
         self.events = EventBus()
         self.macros = MacroStore(MACRO_DIR)
         self.settings: dict = self._load_json(SETTINGS_FILE, {}) or {}

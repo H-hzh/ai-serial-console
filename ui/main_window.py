@@ -32,7 +32,10 @@ from core.waveform import WaveformStore
 
 BAUDS = ["9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600"]
 # 波形通道配色（深浅主题通用，按主题微调对比度）
-_WAVE_COLORS = ["#4d8dff", "#2fd47a", "#f5b74a", "#f06a6a", "#9a7bff", "#2ed7c2"]
+# 波形默认配色：8 色（与主题无关，深浅背景下都有足够对比度）。
+# 脚本可在 fields["_wave_colors"] 里为通道指定颜色覆盖这里。
+_WAVE_COLORS = ["#4d8dff", "#2fd47a", "#f5b74a", "#f06a6a",
+                "#9a7bff", "#2ed7c2", "#f2a93b", "#e86fb1"]
 KINDS = ["串口", "TCP 客户端", "TCP 服务端", "UDP"]
 CHECKSUMS = ["crc16_modbus", "crc16_ccitt", "crc8", "lrc", "sum8", "sum16", "xor8"]
 RX_CACHE = 800
@@ -600,7 +603,7 @@ class MainWindow(QMainWindow):
                 return
             self._check_nav(name)
             if target == -3:
-                self._status("审计日志：所有命令调用已记录到 logs/audit.log")
+                self._status("审计日志：所有命令调用已追加到 logs/audit.log（JSONL，敏感参数已脱敏，超 2MB 轮转）")
             elif target == -1:
                 self._scroll_to_config()
             else:
@@ -1585,24 +1588,27 @@ class MainWindow(QMainWindow):
 
         ymin_all, ymax_all = None, None
         max_len = 1
-        for idx, (sess, field) in enumerate(channels):
+        for sess, field in channels:
             points = self.wave.points(sess, field, limit=limit)
             if not points:
                 continue
             series = self._wave_series.get((sess, field))
+            # 颜色优先取脚本 _wave_colors 声明；否则按通道首次出现顺序取默认色，
+            # 这样取消勾选时其余通道颜色不前移。每次绘制都刷新以响应脚本中途改色。
+            script_color = self.wave.color_for(sess, field)
+            color = script_color or _WAVE_COLORS[self.wave.order_for(sess, field) % len(_WAVE_COLORS)]
             if series is None:
                 series = QLineSeries()
                 series.setName(f"{sess}/{field}")
-                color = _WAVE_COLORS[idx % len(_WAVE_COLORS)]
-                pen = series.pen()
-                pen.setColor(QColor(color))
-                pen.setWidthF(2.0)
-                series.setPen(pen)
                 self.wave_chart.addSeries(series)
                 # 轴已在 _build_wave_page 加入 chart，这里把 series 绑到轴
                 series.attachAxis(self.wave_axis_x)
                 series.attachAxis(self.wave_axis_y)
                 self._wave_series[(sess, field)] = series
+            pen = series.pen()
+            pen.setColor(QColor(color))
+            pen.setWidthF(2.0)
+            series.setPen(pen)
             series.replace([QPointF(float(i), p[1]) for i, p in enumerate(points)])
             vals = [p[1] for p in points]
             lo, hi = min(vals), max(vals)

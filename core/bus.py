@@ -9,14 +9,42 @@
 
 from __future__ import annotations
 
+import json
+import os
 import queue
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 RISK_LEVELS = {"readonly": 0, "write": 1, "dangerous": 2}
+
+# 审计落盘：单行 JSON（JSONL），超过该大小轮转为 .1（覆盖旧备份）。
+AUDIT_MAX_BYTES = 2 * 1024 * 1024
+# 参数名命中这些子串时值替换为 "***"，避免凭据写进持久日志。
+# 匹配前会把键名里的 - 和 _ 去掉，所以 api_key / X-API-KEY / apikey 都能命中。
+_AUDIT_SECRET_HINTS = ("token", "password", "passwd", "secret", "credential",
+                       "apikey", "authorization")
+_AUDIT_MASK = "***"
+
+
+def _scrub_args(args: dict) -> dict:
+    """脱敏审计参数：键名含敏感词的值打码，递归处理嵌套 dict/list。"""
+    out: dict[str, Any] = {}
+    for key, value in args.items():
+        k = str(key).lower().replace("-", "").replace("_", "")
+        out[key] = _AUDIT_MASK if any(h in k for h in _AUDIT_SECRET_HINTS) else _scrub_value(value)
+    return out
+
+
+def _scrub_value(value: Any) -> Any:
+    if isinstance(value, dict):
+        return _scrub_args(value)
+    if isinstance(value, (list, tuple)):
+        return [_scrub_value(v) for v in value]
+    return value
 
 
 @dataclass
@@ -70,10 +98,12 @@ class Command:
 
 
 class CommandBus:
-    def __init__(self, audit_size: int = 800) -> None:
+    def __init__(self, audit_size: int = 800,
+                 audit_log: str | Path | None = None) -> None:
         self._commands: dict[str, Command] = {}
         self._audit: deque[dict] = deque(maxlen=audit_size)
         self._lock = threading.RLock()
+        self._audit_log = Path(audit_log) if audit_log else None
 
     def register(self, cmd: Command) -> None:
         with self._lock:
@@ -137,6 +167,26 @@ class CommandBus:
         finally:
             with self._lock:
                 self._audit.append(record)
+                self._append_audit_file(record)
+
+    def _append_audit_file(self, record: dict) -> None:
+        """把审计记录追加到磁盘 JSONL。任何失败都静默，绝不影响命令本身。"""
+        path = self._audit_log
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # 轮转：超限把当前文件改名为 .1（覆盖旧备份），再写新文件。
+            if path.exists() and path.stat().st_size >= AUDIT_MAX_BYTES:
+                os.replace(path, path.with_suffix(path.suffix + ".1"))
+            line_obj = dict(record)
+            line_obj["args"] = _scrub_args(record.get("args") or {})
+            line_obj["ts"] = round(record["ts"], 3)
+            line = json.dumps(line_obj, ensure_ascii=False, default=str)
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except Exception:  # noqa: BLE001 - 审计是旁路，写盘失败不能影响命令
+            pass
 
     @staticmethod
     def _coerce_args(cmd: Command, args: dict) -> dict:

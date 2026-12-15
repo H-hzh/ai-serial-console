@@ -13,4 +13,5 @@ def parse(raw: bytes):
         "payload_len": len(raw) - 4,
         "u16_4": u16be(raw, 4),
         "crc16": hexs(struct.pack("<H", crc16_modbus(raw[:-2] if len(raw) > 2 else raw)), True),
+        "_wave": {"u16_4": u16be(raw, 4)},
     }
