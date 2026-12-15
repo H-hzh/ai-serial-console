@@ -74,10 +74,13 @@ def main() -> int:
            str(args))
         ck("普通字段保留", args["normal"] == 7 and "SECRET" not in json.dumps(row))
 
-        # 内存审计保留原始 args（GUI 查 app.audit 不受影响）
+        # 内存审计也脱敏：磁盘/内存/HTTP 三个出口看到的是同一份脱敏记录
         mem = cb.audit(1)[0]
-        ck("内存审计不脱敏（GUI 可见原值）", mem["args"].get("api_token") == "SECRET-1",
-           str(mem["args"]))
+        ck("内存审计同样脱敏", mem["args"].get("api_token") == "***"
+           and mem["args"].get("X-API-KEY") == "***", str(mem["args"]))
+        ck("内存与磁盘记录一致", mem["args"] == row["args"],
+           f"mem={mem['args']} disk={row['args']}")
+        ck("审计出口无凭据明文", "SECRET" not in json.dumps(cb.audit(10)))
 
         # 5) 写盘失败不影响命令调用
         bad = CommandBus(audit_log=tmp / "nope" / "audit.log")

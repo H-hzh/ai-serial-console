@@ -121,7 +121,7 @@ python tools/rpc.py status
 ```
 
 `GET /health` 看存活，`GET /commands` 拿全部 schema，`GET /audit` 看谁干了什么。
-所有命令调用（成功/失败/危险拦截）由 `CommandBus` 追加到 `logs/audit.log`（JSONL），落盘时敏感参数打码、写盘失败旁路、超 2MB 轮转；内存仍留最近 800 条供查询。`logs/` 已被 gitignore。
+所有命令调用（成功/失败/危险拦截）由 `CommandBus` 追加到 `logs/audit.log`（JSONL），入队前统一脱敏（内存/磁盘/HTTP 三出口一致无凭据明文），写盘失败旁路、超 2MB 轮转；内存留最近 800 条供查询。`logs/` 已被 gitignore。
 
 > 界面上的 AI 对话面板**默认收起**（省屏幕）。展开：顶栏「AI 控制 ▸」按钮、`Ctrl+I`、右缘竖向拉手、左侧「AI 助手」导航项（第一次点）；
 > 收起：面板头部 `×`、展开态面板左缘拉手、顶栏按钮再点一次、`Ctrl+I`、再点一次「AI 助手」导航项。收起后导航高亮自动回到之前选中的项。
@@ -556,7 +556,7 @@ tests/check_script_job.py  Windows Job Object 加固：回读/实测 + 孙进程
 tests/check_ipc_bounds.py  IPC 有界读取与边界：超长行读阶段阻断 + Worker 拒绝 + 宿主标记故障 + 正好 MAX / MAX+1 带换行 / 多字节 UTF-8 按字节超限（12 项）
 tests/check_multisession_close.py  多会话退出清理：多 Session 独立 Worker + 部分连接 + 定时器/宏循环线程，App.close 全释放且幂等（9 项）
 tests/check_reload_race.py  热重载并发竞态：锁外加载期间 activate(B)/deactivate 不覆盖当前 executor + 新 Worker 关闭无泄漏（10 项）
-tests/check_audit_log.py  审计落盘：JSONL 追加 + 字段完整 + 失败/危险拦截留痕 + 敏感参数脱敏（连字符键）+ 内存不脱敏 + 写盘失败旁路 + 超限轮转 + 未配置不落盘（16 项）
+tests/check_audit_log.py  审计落盘与脱敏统一：JSONL 追加 + 字段完整 + 失败/危险拦截留痕 + 敏感参数脱敏（连字符键）+ 内存/磁盘出口一致无明文 + 写盘失败旁路 + 超限轮转 + 未配置不落盘（18 项）
 tests/check_waveform.py  波形数据层：数值筛选 + 有界环形缓冲 + 多会话隔离 + 嵌套展开 + 深度截断 + 清空/快照 + _wave 声明/回退 + _wave_colors 配色校验/改色/序号（40 项）
 tests/check_waveform_ui.py  实时波形 UI：波形页 + 通道发现 + 勾选出曲线 + 点数上限 + 冻结/清空 + 脚本 _wave 8 路通道/无元数据 + 脚本色写 pen + 默认 8 色（18 项）
 tests/check_net_init.py  NetManager 初始化：首次 link.connect(TCP/UDP) 不预置 framing 成功 + open 前 framing_status 不抛 + 既有路径不破坏（8 项）

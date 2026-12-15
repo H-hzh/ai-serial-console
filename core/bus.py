@@ -165,12 +165,18 @@ class CommandBus:
             record.update(ok=False, error=out["error"])
             return out
         finally:
+            # 统一脱敏：内存、磁盘、HTTP /audit 看到的是同一份脱敏记录。
+            # 凭据绝不进任何审计出口（内存队列 / 磁盘 / API）。
+            record["args"] = _scrub_args(record.get("args") or {})
             with self._lock:
                 self._audit.append(record)
                 self._append_audit_file(record)
 
     def _append_audit_file(self, record: dict) -> None:
-        """把审计记录追加到磁盘 JSONL。任何失败都静默，绝不影响命令本身。"""
+        """把审计记录追加到磁盘 JSONL。任何失败都静默，绝不影响命令本身。
+
+        record 已在 call() 里脱敏，这里直接用，不再重复处理。
+        """
         path = self._audit_log
         if path is None:
             return
@@ -180,7 +186,6 @@ class CommandBus:
             if path.exists() and path.stat().st_size >= AUDIT_MAX_BYTES:
                 os.replace(path, path.with_suffix(path.suffix + ".1"))
             line_obj = dict(record)
-            line_obj["args"] = _scrub_args(record.get("args") or {})
             line_obj["ts"] = round(record["ts"], 3)
             line = json.dumps(line_obj, ensure_ascii=False, default=str)
             with path.open("a", encoding="utf-8") as fh:
