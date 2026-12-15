@@ -14,7 +14,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
 RISK_LEVELS = {"readonly": 0, "write": 1, "dangerous": 2}
 

@@ -53,7 +53,6 @@ from typing import Any
 from .script_job import JobLimits
 from .script_process import (
     ProcessWorker,
-    RemoteScriptError,
     WorkerFault,
     WorkerTimeout,
 )
@@ -568,7 +567,6 @@ class ScriptEngine:
                 return False
             try:
                 code = path.read_text(encoding="utf-8")
-                warnings = check_loop_risk(code)
                 _check_syntax(code)
             except Exception:  # noqa: BLE001 - 坏脚本不该中断采集
                 self._loaded_mtime = mtime

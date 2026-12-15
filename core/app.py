@@ -117,27 +117,6 @@ def _extract_hex_records(path: Path) -> list[tuple[str, str]]:
     return records
 
 
-def _extract_hex_lines(path: Path) -> list[str]:
-    """从导出的 CSV / TXT 里抽 HEX 列，用于离线回放。"""
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
-    hexes: list[str] = []
-    if path.suffix.lower() == ".csv":
-        for row in csv.DictReader(text.splitlines()):
-            cell = (row.get("hex") or "").strip()
-            if cell:
-                hexes.append(cell)
-        return hexes
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        # 取每行最长的一段连续 HEX（两字符一组）
-        tokens = [t for t in line.replace(",", " ").split() if len(t) == 2
-                  and all(c in "0123456789abcdefABCDEF" for c in t)]
-        if len(tokens) >= 2:
-            hexes.append(" ".join(tokens))
-    return hexes
-
-
 class App:
     def __init__(self, isolation: str | None = None,
                  job_limits: JobLimits | None = None) -> None:

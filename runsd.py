@@ -249,7 +249,7 @@ def selftest() -> int:
     t0 = time.time()
     f1 = app.scripts.parse_frame(b"AB")           # 走超时，不卡死
     elapsed = time.time() - t0
-    f2 = app.scripts.parse_frame(b"AB")           # 第二次 -> 达到阈值自动停用
+    app.scripts.parse_frame(b"AB")                # 第二次 -> 达到阈值自动停用（有副作用，不接返回值）
     state = app.bus.call("script.state", {})["result"]
     check("死循环帧被超时挡下", "__error__" in f1 and "超时" in f1["__error__"] and elapsed < 1.0,
           f"{elapsed:.3f}s {f1.get('__error__', '')[:50]}")
@@ -520,10 +520,10 @@ def main() -> int:
                          dangerous_enabled=danger)
 
     if args.serve:
-        print(f"控制端点已就绪")
+        print("控制端点已就绪")
         print(f"  HTTP  http://127.0.0.1:{args.rpc_port}/call     （推荐，curl 即可）")
         print(f"  MCP   http://127.0.0.1:{args.mcp_port}/mcp")
-        print(f"  CLI   python tools/rpc.py call frames.tail '{{\"n\":5}}'")
+        print("  CLI   python tools/rpc.py call frames.tail '{\"n\":5}'")
         print("Ctrl+C 退出")
         try:
             while True:
