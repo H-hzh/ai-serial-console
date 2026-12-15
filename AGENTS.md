@@ -285,7 +285,8 @@ CPU 硬上限默认 25%，`KILL_ON_JOB_CLOSE` + `TerminateJobObject` 在超时/k
 进程关联、每一项已启用的内存/CPU 限制都必须成功，否则拒绝启动 Worker。
 
 IPC 两侧都做有界行读取（`readline(MAX_MESSAGE_BYTES + 1)`），超长行在读阶段阻断；
-Worker 回 `INVALID` 并以退出码 2 结束。`ProcessWorker.shutdown()` /
+Worker 回 `INVALID` 并以退出码 2 结束。`loads()` 先剥行尾 `\r\n` 再算长度（正好 1MB
+的合法消息可通过），字节超限（含多字节 UTF-8）抛 `MessageTooLarge` 并终止 Worker。`ProcessWorker.shutdown()` /
 `ScriptEngine.close()` 幂等且注销 atexit 回调；退出统一走 `App.close()`（GUI 关窗、
 CLI 退出、`--serve` Ctrl+C 均已接入），释放所有会话的连接/Worker/Job 句柄。
 `session.close` 仍只断连接，不顺带停用脚本。
@@ -550,7 +551,8 @@ tests/check_security_bind.py  RPC 短读防护（提前断开不执行命令）+
 tests/check_script_worker.py  脚本 Worker 进程基础设施 Phase 1：JSONL 边界 + 子进程执行 + 超时 kill + 崩溃/协议错 + 重建 + 无孤儿（30 项）。仅测新增三层，未接入 ScriptEngine
 tests/check_script_isolation.py  进程隔离 Phase 2：主进程零 exec + validate 临时 Worker 隔离 + render/render_html 死循环不阻塞 + 崩溃跨会话隔离 + 重建上限 + 无孤儿 + 热重载清状态 + P50/P95/P99（24 项）
 tests/check_script_job.py  Windows Job Object 加固：回读/实测 + 孙进程清理（闸门去竞态）+ strict 故障注入 + 生命周期清理 + 配置透传（44 项）
-tests/check_ipc_bounds.py  IPC 有界行读取：超长行读阶段阻断 + Worker 拒绝 + 宿主标记协议故障（6 项）
+tests/check_ipc_bounds.py  IPC 有界读取与边界：超长行读阶段阻断 + Worker 拒绝 + 宿主标记故障 + 正好 MAX / MAX+1 带换行 / 多字节 UTF-8 按字节超限（12 项）
+tests/check_multisession_close.py  多会话退出清理：多 Session 独立 Worker + 部分连接 + 定时器/宏循环线程，App.close 全释放且幂等（9 项）
 tests/check_net_init.py  NetManager 初始化：首次 link.connect(TCP/UDP) 不预置 framing 成功 + open 前 framing_status 不抛 + 既有路径不破坏（8 项）
 tests/check_agent_choices.py  AI 异常响应：空/非列表 choices + 缺 message 转结构化 error，正常 reply 不变（5 项）
 tests/check_mcp_snapshot.py  MCP snapshot：命令失败返回结构化错误而非 KeyError，正常路径不变（5 项）
@@ -586,7 +588,8 @@ python tests/check_security_bind.py   # RPC 短读防护 / 非回环强制 token
 python tests/check_script_worker.py   # 脚本 Worker 进程基础设施 Phase 1 30 项（独立三层）
 python tests/check_script_isolation.py # 脚本进程隔离 Phase 2 24 项（业务路径）
 python tests/check_script_job.py       # Windows Job Object 内存/CPU/进程树 44 项
-python tests/check_ipc_bounds.py       # IPC 有界行读取 6 项
+python tests/check_ipc_bounds.py       # IPC 有界读取与边界 12 项
+python tests/check_multisession_close.py  # 多会话退出清理 9 项
 python tests/check_net_init.py         # NetManager 首次连接初始化 8 项
 python tests/check_agent_choices.py    # AI 异常 choices 响应防护 5 项
 python tests/check_mcp_snapshot.py     # MCP snapshot 失败解包防护 5 项

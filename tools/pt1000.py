@@ -102,6 +102,12 @@ def counts_to_ohm(counts: float, ref_counts: float = REF_COUNTS,
     return ref_ohm * counts / ref_counts
 
 
+def counts_to_temp(counts: float, ref_counts: float = REF_COUNTS,
+                   ref_ohm: float = REF_OHM) -> float:
+    """计数直接换温度；保留为兼容入口（内部 CLI 用 counts_to_ohm + ohm_to_temp）。"""
+    return ohm_to_temp(counts_to_ohm(counts, ref_counts, ref_ohm))
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--table", default=str(DEFAULT_TABLE))

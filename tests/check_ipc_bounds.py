@@ -28,6 +28,16 @@ def ck(label: str, ok: bool, detail: str = "") -> None:
     checks.append((label, bool(ok), detail))
 
 
+def make_msg(target_bytes: int, fill: str = "A") -> str:
+    """构造字节数恰为 target_bytes 的合法 JSON 消息（ASCII 填充）。"""
+    head = '{"id":1,"cmd":"PING","v":"'
+    tail = '"}'
+    pad = fill * (target_bytes - len(head) - len(tail))
+    msg = head + pad + tail
+    assert len(msg.encode("utf-8")) == target_bytes
+    return msg
+
+
 class CountingStream:
     def __init__(self, text: str) -> None:
         self.buf = io.StringIO(text)
@@ -82,6 +92,67 @@ def main() -> int:
     ck("宿主读线程报告超长协议帧",
        any(f.get("id") == -1 and "超长" in str(f.get("error")) for f in frames),
        str(frames)[:160])
+
+    # ---- 精确边界（审查报告 P3） ----
+    MAX = proto.MAX_MESSAGE_BYTES
+
+    # 边界 1：正好达到最大字节数（消息体本身 = MAX，无换行）应被接受。
+    exact = make_msg(MAX)
+    try:
+        parsed = proto.loads(exact)
+        ck("正好 MAX 字节的消息被接受",
+           parsed.get("cmd") == "PING" and len(exact.encode("utf-8")) == MAX)
+    except proto.ProtocolError as exc:
+        ck("正好 MAX 字节的消息被接受", False, str(exc))
+
+    # 边界 2：MAX+1 字节且末尾带换行——换行是分隔符不计入消息，
+    # 但消息体本身超 1 字节，必须被拒。
+    over_with_nl = make_msg(MAX + 1) + "\n"
+    try:
+        proto.loads(over_with_nl)
+        ck("MAX+1 字节（末尾换行）被拒", False, "未抛 ProtocolError")
+    except proto.MessageTooLarge:
+        ck("MAX+1 字节（末尾换行）被拒", True)
+    except proto.ProtocolError as exc:
+        ck("MAX+1 字节（末尾换行）被拒", True, f"子类: {type(exc).__name__}")
+
+    # 边界 3：多字节 UTF-8——字符数未超限但字节数超限，必须按字节判拒。
+    fill_cn = "中"                      # UTF-8 每字 3 字节
+    head = '{"id":1,"cmd":"PING","v":"'
+    tail = '"}'
+    n_cn = (MAX - len(head) - len(tail)) // 3 + 2   # 字符数远小于 MAX，字节数超 MAX
+    cn_msg = head + fill_cn * n_cn + tail
+    ck("多字节消息字符数未超但字节数超",
+       len(cn_msg) < MAX and len(cn_msg.encode("utf-8")) > MAX,
+       f"chars={len(cn_msg)} bytes={len(cn_msg.encode('utf-8'))}")
+    try:
+        proto.loads(cn_msg)
+        ck("多字节 UTF-8 按字节超限被拒", False, "未抛 ProtocolError")
+    except proto.MessageTooLarge:
+        ck("多字节 UTF-8 按字节超限被拒", True)
+    except proto.ProtocolError as exc:
+        ck("多字节 UTF-8 按字节超限被拒", True, f"子类: {type(exc).__name__}")
+
+    # 边界 4：超长消息后继续发正常消息——Worker 必须在超长处退出，
+    # 后续正常请求不应被处理。
+    proc2 = subprocess.Popen([sys.executable, "-m", "core.script_worker"],
+                             cwd=str(ROOT), stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             text=True, bufsize=1)
+    try:
+        assert proc2.stdin is not None and proc2.stdout is not None
+        proc2.stdin.write(cn_msg + "\n")     # 字节超限（末尾带换行）
+        proc2.stdin.flush()
+        reply2 = json.loads(proc2.stdout.readline())
+        ck("字节超限（末尾换行）回 INVALID",
+           reply2.get("cmd") == "INVALID" and "上限" in str(reply2.get("error")),
+           str(reply2)[:120])
+        ck("字节超限后 Worker 退出", proc2.wait(timeout=5) == 2,
+           f"exit={proc2.poll()}")
+    finally:
+        if proc2.poll() is None:
+            proc2.kill()
+            proc2.wait(timeout=3)
 
     passed = sum(1 for _, ok, _ in checks if ok)
     for label, ok, detail in checks:

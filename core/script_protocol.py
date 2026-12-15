@@ -38,6 +38,10 @@ class ProtocolError(ValueError):
     """消息帧本身非法（JSON 坏、不是对象、缺字段、超限）。"""
 
 
+class MessageTooLarge(ProtocolError):
+    """消息超过字节上限：Worker 收到后终止，而非仅跳过这一条。"""
+
+
 def _charge(budget: list[int], amount: int) -> None:
     budget[0] -= amount
     if budget[0] < 0:
@@ -134,9 +138,17 @@ def dumps(envelope: dict) -> str:
 
 
 def loads(line: str) -> dict:
-    """解析一行 JSON 消息，校验信封（id/cmd）与边界。"""
-    if len(line.encode("utf-8", "replace")) > MAX_MESSAGE_BYTES:
-        raise ProtocolError("IPC 消息超过大小上限")
+    """解析一行 JSON 消息，校验信封（id/cmd）与边界。
+
+    行尾的 ``\\r\\n`` 是流分隔符，不属于消息本身，先剥掉再算长度；
+    否则一条正好 ``MAX_MESSAGE_BYTES`` 字节的合法消息加上换行符会被
+    误判为超限。
+    """
+    body = line[:-1] if line.endswith("\n") else line
+    if body.endswith("\r"):
+        body = body[:-1]
+    if len(body.encode("utf-8", "replace")) > MAX_MESSAGE_BYTES:
+        raise MessageTooLarge("IPC 消息超过大小上限")
     try:
         obj = json.loads(line)
     except (ValueError, TypeError) as exc:
@@ -167,5 +179,5 @@ def iter_lines(stream: Any, limit: int = MAX_MESSAGE_BYTES) -> Iterator[str]:
         if not line:
             return
         if len(line) > limit and not line.endswith("\n"):
-            raise ProtocolError("IPC 输入行超过长度上限")
+            raise MessageTooLarge("IPC 输入行超过长度上限")
         yield line

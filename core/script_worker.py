@@ -74,6 +74,11 @@ def main() -> int:
             return 2
         try:
             req = proto.loads(line)
+        except proto.MessageTooLarge as exc:
+            # 字节超限（多字节 UTF-8 时字符数未超、字节数超）与读取阶段
+            # 超长同等对待：回 INVALID 后终止，不留持续灌入的空间。
+            _reply({"id": 0, "cmd": "INVALID", "ok": False, "error": str(exc)})
+            return 2
         except proto.ProtocolError as exc:
             _reply({"id": 0, "cmd": "INVALID", "ok": False, "error": str(exc)})
             continue
