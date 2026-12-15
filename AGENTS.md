@@ -555,6 +555,7 @@ tests/check_script_isolation.py  进程隔离 Phase 2：主进程零 exec + vali
 tests/check_script_job.py  Windows Job Object 加固：回读/实测 + 孙进程清理（闸门去竞态）+ strict 故障注入 + 生命周期清理 + 配置透传（44 项）
 tests/check_ipc_bounds.py  IPC 有界读取与边界：超长行读阶段阻断 + Worker 拒绝 + 宿主标记故障 + 正好 MAX / MAX+1 带换行 / 多字节 UTF-8 按字节超限（12 项）
 tests/check_multisession_close.py  多会话退出清理：多 Session 独立 Worker + 部分连接 + 定时器/宏循环线程，App.close 全释放且幂等（9 项）
+tests/check_reload_race.py  热重载并发竞态：锁外加载期间 activate(B)/deactivate 不覆盖当前 executor + 新 Worker 关闭无泄漏（10 项）
 tests/check_audit_log.py  审计落盘：JSONL 追加 + 字段完整 + 失败/危险拦截留痕 + 敏感参数脱敏（连字符键）+ 内存不脱敏 + 写盘失败旁路 + 超限轮转 + 未配置不落盘（16 项）
 tests/check_waveform.py  波形数据层：数值筛选 + 有界环形缓冲 + 多会话隔离 + 嵌套展开 + 深度截断 + 清空/快照 + _wave 声明/回退 + _wave_colors 配色校验/改色/序号（40 项）
 tests/check_waveform_ui.py  实时波形 UI：波形页 + 通道发现 + 勾选出曲线 + 点数上限 + 冻结/清空 + 脚本 _wave 8 路通道/无元数据 + 脚本色写 pen + 默认 8 色（18 项）

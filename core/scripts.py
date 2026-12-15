@@ -357,6 +357,8 @@ class ScriptEngine:
         self._active_name: str | None = None
         self._caps = _empty_caps()
         self._loaded_mtime = 0.0
+        # 激活代际：每次 activate / 停用递增，用于热重载提交时的并发校验。
+        self._generation = 0
         self.errors = 0
         self.last_error: str | None = None
         self.frames_parsed = 0
@@ -473,6 +475,7 @@ class ScriptEngine:
                 # LOAD 失败（顶层代码崩溃/死循环）时必须丢弃这个 Worker
                 self._close_executor()
                 raise
+            self._generation += 1          # 本次激活提交，作废旧的热重载校验
             self._executor = ex
             self._active_name = name
             self._caps = dict(meta.get("caps") or _empty_caps())
@@ -557,6 +560,7 @@ class ScriptEngine:
         """
         with self._lock:
             name = self._active_name
+            gen = self._generation
             if not name:
                 return False
             path = self._path(name)
@@ -572,13 +576,25 @@ class ScriptEngine:
                 self._loaded_mtime = mtime
                 return False
 
+        # 锁外加载（子进程执行用户代码，可能耗时）。期间用户可能 activate(B)
+        # 或 deactivate()，所以提交前必须校验代际/名称/mtime 三者未变。
         fresh = self._make_executor()
         try:
-            meta = fresh.load(code, LOAD_TIMEOUT_S)             # 子进程执行用户代码
+            meta = fresh.load(code, LOAD_TIMEOUT_S)
         except Exception:  # noqa: BLE001
             fresh.close()
             return False
         with self._lock:
+            # 校验三件事：激活代际没变、仍激活同一脚本、文件没在加载期间又被改。
+            # 注意不能拿 _loaded_mtime 比——它在提交前本就是旧值，正常 reload 必然不同。
+            current_mtime = path.stat().st_mtime if path.exists() else None
+            stale = (self._generation != gen
+                     or self._active_name != name
+                     or current_mtime != mtime)
+            if stale:
+                # 状态已变化：丢弃刚建的 Worker，绝不覆盖当前 executor。
+                fresh.close()
+                return False
             old = self._executor
             self._executor = fresh
             self._loaded_mtime = mtime
@@ -631,6 +647,7 @@ class ScriptEngine:
                 pass
 
     def _clear_active(self) -> None:
+        self._generation += 1
         self._active_name = None
         self._caps = _empty_caps()
         self._loaded_mtime = 0.0

@@ -393,7 +393,9 @@ python runsd.py --serve --script-isolation thread   # 回退到宿主线程（�
 创建/激活时 `while True` 无出口会给出静态警告。
 
 脚本文件改动会被自动热重载（界面模式 60ms、服务模式 100ms 查一次 mtime），所以 AI 用
-`script.update` 改完文件，即使不调用 `script.activate` 也会生效。
+`script.update` 改完文件，即使不调用 `script.activate` 也会生效。热重载在锁外加载新脚本，
+提交前用激活代际 + 脚本名 + 文件 mtime 三重校验：若期间用户切换/停用了脚本，
+新 Worker 被丢弃、当前 executor 不受影响（详见 `tests/check_reload_race.py`）。
 
 ## 实测结果
 
@@ -421,6 +423,7 @@ python runsd.py --serve --script-isolation thread   # 回退到宿主线程（�
 | `tests/check_script_job.py` | Windows Job Object 硬限制：内存/CPU 回读与实测 + 孙进程随 Job 清理（闸门消除启动竞态）+ strict 故障注入 + 降级状态 + 生命周期清理 + 配置透传（44 项） |
 | `tests/check_ipc_bounds.py` | IPC 有界读取与边界：超长行读阶段阻断（只消费 limit+1 字符）+ Worker 回 INVALID 并退出 + 宿主标记协议故障 + 正好 MAX 字节被接受 / MAX+1 带换行被拒 / 多字节 UTF-8 按字节超限（12 项） |
 | `tests/check_multisession_close.py` | 多会话退出清理：多 Session 各自激活独立 Worker、部分连接 UDP、定时器/宏循环线程运行中，App.close() 一次释放全部 Worker/连接/线程且幂等（9 项） |
+| `tests/check_reload_race.py` | 脚本热重载并发竞态：加载期间 activate(B)/deactivate() 不得覆盖当前 executor + 新 Worker 关闭无泄漏 + 返回 False（10 项） |
 | `tests/check_audit_log.py` | 审计落盘：JSONL 追加 + 字段完整 + 失败/危险拦截留痕 + 敏感参数脱敏（含连字符键）+ 内存不脱敏 + 写盘失败旁路 + 超限轮转 + 未配置不落盘（16 项） |
 | `tests/check_waveform.py` | 波形数据层：数值筛选（bool/字符串/NaN 排除）+ 有界环形缓冲 + 多会话隔离 + 嵌套 list/dict 展开 + 深度截断 + 清空/快照 + `_wave` 脚本声明（只画声明通道、排除元数据、回退兼容）+ `_wave_colors` 配色（hex 校验、改色、清空、首次出现序号）（40 项） |
 | `tests/check_waveform_ui.py` | 实时波形 UI：波形页构建 + 通道自动发现 + 勾选出曲线 + 点数上限 + 冻结/清空 + 主题切换 + 脚本 `_wave` 8 路通道且不含元数据 + 脚本色写入 pen + 默认 8 色调色板（18 项） |
