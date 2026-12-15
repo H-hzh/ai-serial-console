@@ -195,6 +195,8 @@ python tools/rpc.py call port.close '{}' --danger
 
 危险命令默认被总线拦下，必须显式授权。加新命令只改 `core/app.py`，三路客户端自动获得能力。
 
+**参数校验**：总线默认严格模式——传入 schema 未声明的参数会直接报错（如把 `interval_ms` 拼成 `intervel_ms` 不再静默用默认值），同时校验 `enum` / `min` / `max` / `min_len` / `max_len`。需要兼容不规范的旧客户端时设 `BUS_STRICT_ARGS=0` 退回"忽略未知参数"。
+
 **审计落盘**：每次命令调用（成功/失败/危险拦截都一样）由 `CommandBus` 追加一行 JSON 到 `logs/audit.log`（JSONL，`{ts, source, name, args, ok, error?}`），内存也保留最近 800 条供 `app.audit` / `GET /audit` 查询。**脱敏在入队前统一做**：参数名含 token/password/api-key 等的值打码为 `***`，内存、磁盘、HTTP 三个出口看到的是同一份脱敏记录，凭据不会出现在任何审计出口；磁盘写失败静默跳过，不影响命令；文件超 2MB 轮转为 `audit.log.1`。`logs/` 已加入 `.gitignore`，不进版本库。
 
 ## 连接类型
@@ -423,6 +425,7 @@ python runsd.py --serve --script-isolation thread   # 回退到宿主线程（�
 | `tests/check_script_job.py` | Windows Job Object 硬限制：内存/CPU 回读与实测 + 孙进程随 Job 清理（闸门消除启动竞态）+ strict 故障注入 + 降级状态 + 生命周期清理 + 配置透传（44 项） |
 | `tests/check_ipc_bounds.py` | IPC 有界读取与边界：超长行读阶段阻断（只消费 limit+1 字符）+ Worker 回 INVALID 并退出 + 宿主标记协议故障 + 正好 MAX 字节被接受 / MAX+1 带换行被拒 / 多字节 UTF-8 按字节超限（12 项） |
 | `tests/check_multisession_close.py` | 多会话退出清理：多 Session 各自激活独立 Worker、部分连接 UDP、定时器/宏循环线程运行中，App.close() 一次释放全部 Worker/连接/线程且幂等（9 项） |
+| `tests/check_arg_validation.py` | 命令参数校验：未知键/拼写错报错 + enum/min/max/min_len/max_len + 类型收敛 + `BUS_STRICT_ARGS=0` 兼容开关（13 项） |
 | `tests/check_reload_race.py` | 脚本热重载并发竞态：加载期间 activate(B)/deactivate() 不得覆盖当前 executor + 新 Worker 关闭无泄漏 + 返回 False（10 项） |
 | `tests/check_audit_log.py` | 审计落盘与脱敏统一：JSONL 追加 + 字段完整 + 失败/危险拦截留痕 + 敏感参数脱敏（含连字符键）+ 内存/磁盘出口一致无明文 + 写盘失败旁路 + 超限轮转 + 未配置不落盘（18 项） |
 | `tests/check_waveform.py` | 波形数据层：数值筛选（bool/字符串/NaN 排除）+ 有界环形缓冲 + 多会话隔离 + 嵌套 list/dict 展开 + 深度截断 + 清空/快照 + `_wave` 脚本声明（只画声明通道、排除元数据、回退兼容）+ `_wave_colors` 配色（hex 校验、改色、清空、首次出现序号）（40 项） |

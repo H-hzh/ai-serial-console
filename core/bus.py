@@ -21,6 +21,11 @@ from typing import Any, Callable
 
 RISK_LEVELS = {"readonly": 0, "write": 1, "dangerous": 2}
 
+# 严格参数校验：默认开启，未知参数直接报错（避免 AI 拼错参数却静默用默认值）。
+# 设 BUS_STRICT_ARGS=0 可退回"忽略未知参数"的旧行为，兼容不规范的旧客户端。
+STRICT_ARGS = os.environ.get("BUS_STRICT_ARGS", "1").strip().lower() not in (
+    "0", "false", "no", "off")
+
 # 审计落盘：单行 JSON（JSONL），超过该大小轮转为 .1（覆盖旧备份）。
 AUDIT_MAX_BYTES = 2 * 1024 * 1024
 # 参数名命中这些子串时值替换为 "***"，避免凭据写进持久日志。
@@ -195,7 +200,18 @@ class CommandBus:
 
     @staticmethod
     def _coerce_args(cmd: Command, args: dict) -> dict:
-        """按 schema 做轻量类型收敛，LLM 常把整数写成字符串。"""
+        """按 schema 做类型收敛与校验。
+
+        - LLM 常把整数写成字符串，这里按 type 收敛；
+        - 严格模式下未知参数直接报错（拼错的参数不该静默丢弃）；
+        - enum / min / max / min_len / max_len 由服务端校验。
+        """
+        if STRICT_ARGS:
+            unknown = [k for k in args if k not in cmd.params]
+            if unknown:
+                raise ValueError(
+                    f"命令 {cmd.name} 的未知参数: {', '.join(map(str, unknown))}；"
+                    f"可用参数: {', '.join(cmd.params) or '无'}")
         clean: dict[str, Any] = {}
         for pname, spec in cmd.params.items():
             if pname in args and args[pname] is not None:
@@ -210,6 +226,20 @@ class CommandBus:
                         value = bool(value) if not isinstance(value, str) else value.lower() in ("1", "true", "yes")
                 except (TypeError, ValueError) as exc:
                     raise ValueError(f"参数 {pname} 期望 {ptype}，收到 {value!r}") from exc
+                # enum / 范围 / 长度校验（spec 里声明了才查，向前兼容）
+                if "enum" in spec and value not in spec["enum"]:
+                    raise ValueError(f"参数 {pname} 必须是 {spec['enum']} 之一，收到 {value!r}")
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    if "min" in spec and value < spec["min"]:
+                        raise ValueError(f"参数 {pname} 不能小于 {spec['min']}，收到 {value}")
+                    if "max" in spec and value > spec["max"]:
+                        raise ValueError(f"参数 {pname} 不能大于 {spec['max']}，收到 {value}")
+                if "min_len" in spec and isinstance(value, (str, list, tuple, dict)) \
+                        and len(value) < spec["min_len"]:
+                    raise ValueError(f"参数 {pname} 长度不能小于 {spec['min_len']}")
+                if "max_len" in spec and isinstance(value, (str, list, tuple, dict)) \
+                        and len(value) > spec["max_len"]:
+                    raise ValueError(f"参数 {pname} 长度不能大于 {spec['max_len']}")
                 clean[pname] = value
             elif spec.get("required"):
                 raise ValueError(f"缺少必填参数 {pname}")
