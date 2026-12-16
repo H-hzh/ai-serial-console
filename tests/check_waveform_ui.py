@@ -45,7 +45,9 @@ def main() -> int:
     # 激活仓库内已跟踪的演示脚本（ef_demo.py 只存在于本机、被 gitignore，
     # CI 干净检出里不可用），灌入带数值字段的帧。
     activated = core.bus.call("script.activate", {"name": "demo_ef_parser"}, source="test")
-    ck("激活演示解析脚本成功", bool(activated.get("ok")), str(activated))
+    if not activated.get("ok"):
+        raise AssertionError(f"仓库内演示解析脚本激活失败: {activated}")
+    ck("激活仓库内演示解析脚本成功", True, str(activated))
 
     def feed(i: int) -> None:
         raw = bytes([0xEF, 0xEF, 0x04, 0x01, 0x02, i & 0xFF,
@@ -62,6 +64,12 @@ def main() -> int:
        str(w.wave.counts()))
     ck("通道列表自动发现字段", len(w.wave.fields_for(session)) >= 1,
        str(w.wave.fields_for(session)))
+    if not w.wave.fields_for(session):
+        raise AssertionError(
+            "波形数据为空：请检查脚本解析输出；"
+            f"active_script={core.session.scripts.active_name!r}, "
+            f"activated={activated}, counts={w.wave.counts()}"
+        )
 
     # 切到波形页并勾选一个通道
     w.tabs.setCurrentIndex(wave_idx)
@@ -82,7 +90,11 @@ def main() -> int:
         qapp.processEvents()
         w._wave_flush(force=True)
         qapp.processEvents()
-    ck("勾选后生成曲线 series", len(w._wave_series) >= 1, str(list(w._wave_series)))
+    selected_channels = w._selected_channels()
+    ck("选中状态映射为内部通道键", bool(selected_channels),
+       f"selected={selected_channels}, items={channel_names}")
+    ck("勾选后生成曲线 series", len(w._wave_series) >= 1,
+       f"series={list(w._wave_series)}, selected={selected_channels}")
     series = next(iter(w._wave_series.values()), None)
     ck("曲线含数据点", series is not None and series.count() >= 1,
        f"count={series.count() if series else 0}")
