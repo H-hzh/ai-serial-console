@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from agent.llm import AgentLoop, LLMConfig
 from core.waveform import WaveformStore
+from ui.scenario_page import ScenarioPage
 
 BAUDS = ["9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600"]
 # 波形通道配色（深浅主题通用，按主题微调对比度）
@@ -1018,6 +1019,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_rx_page(), "实时终端")
         self.tabs.addTab(self._build_macro_page(), "扩展命令")
+        self.tabs.addTab(ScenarioPage(self.app, self.tabs), "场景编排")
         self.tabs.addTab(self._build_wave_page(), "实时波形")
         lay.addWidget(self.tabs, 1)
 
