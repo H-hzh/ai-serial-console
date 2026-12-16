@@ -9,7 +9,7 @@
 |---|---|---|
 | 本文件 | 人 | 定位、安装、架构、限制 |
 | [AGENTS.md](AGENTS.md) | **AI 会话** | 零上下文上手手册：流程、脚本模板、陷阱、排错表 |
-| [docs/COMMANDS.md](docs/COMMANDS.md) | 双方 | 69 条命令的完整参数表（自动生成，与代码同步） |
+| [docs/COMMANDS.md](docs/COMMANDS.md) | 双方 | 77 条命令的完整参数表（自动生成，与代码同步） |
 
 把 AGENTS.md 整份丢给一个新会话，它就能直接接管这个程序，不需要你解释背景。
 
@@ -156,7 +156,7 @@ python tools/rpc.py call port.close '{}' --danger
 
 ## 命令表
 
-共 69 条：只读 30、写入 32、危险 7。完整参数表见 **[docs/COMMANDS.md](docs/COMMANDS.md)**（由
+共 77 条：只读 34、写入 34、危险 9。完整参数表见 **[docs/COMMANDS.md](docs/COMMANDS.md)**（由
 `python tools/gen_docs.py` 从命令表生成，改代码后重跑即可，不会漂移）。
 
 | 分类 | 命令 | 风险 |
@@ -168,7 +168,7 @@ python tools/rpc.py call port.close '{}' --danger
 | | `link.disconnect` | dangerous |
 | 收发 | `send` / `timer.start` / `timer.stop` | write |
 | | `query`（发+等+收，一问一答必用它） | write |
-| 观察 | `frames.tail` / `frames.capture` / `frames.stats` / `frames.inspect` | readonly |
+| 观察 | `frames.tail` / `frames.capture` / `frames.stats` / `frames.inspect` / `protocol.analyze` | readonly |
 | | `frames.clear` | dangerous |
 | 帧定界 | `framing.templates` / `framing.get` / `framing.test` | readonly |
 | | `framing.set` / `framing.clear` | write |
@@ -188,6 +188,9 @@ python tools/rpc.py call port.close '{}' --danger
 | | `calib.export` | write |
 | 485 OTA | `ota.parse` / `ota.packets` | readonly |
 | | `ota.build` | write |
+| 自动化测试 | `scenario.list` / `scenario.get` / `scenario.status` | readonly |
+| | `scenario.save` / `scenario.stop` | write |
+| | `scenario.run` / `scenario.delete` | dangerous |
 | 配置 | `profile.list` / `modbus.map.get` | readonly |
 | | `profile.save` / `profile.apply` / `modbus.map.put` / `profile.export` / `profile.import` | write |
 | | `profile.delete` | dangerous |
@@ -198,6 +201,9 @@ python tools/rpc.py call port.close '{}' --danger
 **参数校验**：总线默认严格模式——传入 schema 未声明的参数会直接报错（如把 `interval_ms` 拼成 `intervel_ms` 不再静默用默认值），同时校验 `enum` / `min` / `max` / `min_len` / `max_len`。需要兼容不规范的旧客户端时设 `BUS_STRICT_ARGS=0` 退回"忽略未知参数"。
 
 **审计落盘**：每次命令调用（成功/失败/危险拦截都一样）由 `CommandBus` 追加一行 JSON 到 `logs/audit.log`（JSONL，`{ts, source, name, args, ok, error?}`），内存也保留最近 800 条供 `app.audit` / `GET /audit` 查询。**脱敏在入队前统一做**：参数名含 token/password/api-key 等的值打码为 `***`，内存、磁盘、HTTP 三个出口看到的是同一份脱敏记录，凭据不会出现在任何审计出口；磁盘写失败静默跳过，不影响命令；文件超 2MB 轮转为 `audit.log.1`。`logs/` 已加入 `.gitignore`，不进版本库。
+
+
+**自动化测试与协议分析**：Scenario Runner 通过 `scenario.save/list/get/run/stop/status/delete` 管理 JSON 测试场景；场景最多 100 步，支持命令、延时和断言，失败即停止。由于运行场景可能向真实设备发送数据，`scenario.run` 属于危险命令，必须显式授权。协议分析器 `protocol.analyze` 对最近捕获帧做只读启发式分析，提供帧头/帧尾、字节分布、长度字段和校验候选，不会自动应用规则。
 
 ## 连接类型
 
