@@ -1,6 +1,6 @@
 # 命令参考（自动生成，勿手改）
 
-共 **69** 条命令。本文件由 `python tools/gen_docs.py` 从 `core/app.py` 的命令表生成，
+共 **76** 条命令。本文件由 `python tools/gen_docs.py` 从 `core/app.py` 的命令表生成，
 改动命令后请重新生成本文件。
 
 调用方式（任选其一，能力完全一致）：
@@ -247,6 +247,32 @@ _无参数_
 _无参数_
 
 返回：profiles: [{name, kind, target, script, macro_set}]
+
+### `scenario.get`
+
+读取一个自动化测试场景
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | `""` | 场景名称 |
+
+返回：场景定义
+
+### `scenario.list`
+
+列出已保存的自动化测试场景
+
+_无参数_
+
+返回：scenarios: [{name, steps}]
+
+### `scenario.status`
+
+查看 Scenario Runner 执行状态
+
+_无参数_
+
+返回：{running, stop_requested}
 
 ### `script.list`
 
@@ -573,6 +599,35 @@ _无参数_
 
 返回：{sent, frames:[...], frame_count, unmatched_frames, timeout, seq_start, seq_end, elapsed_ms}
 
+### `scenario.run`
+
+顺序执行场景；仅允许非危险 CommandBus 命令，失败即停止
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | `""` | 场景名称 |
+| `timeout_ms` | integer |  | `600000` | 总执行超时，1~600000ms |
+
+返回：{ok, completed, results}
+
+### `scenario.save`
+
+校验并保存场景定义（JSON 步骤，不执行任意代码）
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `scenario` | object | 是 |  | 场景定义对象 |
+
+返回：{saved, steps, path}
+
+### `scenario.stop`
+
+请求停止当前场景（在步骤边界或 delay 中生效）
+
+_无参数_
+
+返回：{stop_requested, running}
+
 ### `script.activate`
 
 激活某个解析脚本（传空字符串表示停用）。激活后新收到的帧会自动解析
@@ -712,6 +767,16 @@ _无参数_
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `name` | string | 是 | `""` | 配置名 |
+
+返回：{deleted}
+
+### `scenario.delete`
+
+删除已保存场景
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | `""` | 场景名称 |
 
 返回：{deleted}
 

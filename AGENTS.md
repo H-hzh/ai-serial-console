@@ -13,7 +13,7 @@
 | 项目根 | 本仓库根目录（下面用 `python` 指代已激活环境里的解释器） |
 | Python | 任意 Python 3.10+，依赖见 `requirements.txt`（`pip install -r requirements.txt`） |
 | 控制端口 | HTTP `8766`、MCP `8765`（都只监听 `127.0.0.1`） |
-| 命令数 | 69（只读 30 / 写入 32 / 危险 7） |
+| 命令数 | 76（只读 33 / 写入 35 / 危险 8） |
 | 解析脚本 | `scripts/receive/*.py`，改文件 ≤100ms 自动热重载 |
 | 会话 | 可同时开多路（2 串口 / 串口+TCP），各自独立缓冲与脚本，`session.use` 切换 |
 
@@ -46,7 +46,7 @@ RPC 请求边界：1 MB 体、POST 必须带合法 Content-Length 且实读字�
 
 ## 1. 我能做什么 / 不能做什么
 
-**能做**：开关串口、开关 TCP/UDP、发帧、收帧、抓时间窗数据、写/改/验证/激活解析脚本、读解析结果、批量发送预置命令集、查审计日志、定时发送。
+**能做**：开关串口、开关 TCP/UDP、发帧、收帧、抓时间窗数据、写/改/验证/激活解析脚本、读解析结果、批量发送预置命令集、运行可复用 Scenario Runner 场景、查审计日志、定时发送。
 
 **不能做**：点界面按钮（GUI 是给人类看的，我走命令总线）；硬实时闭环（HTTP + 推理有 0.1~3s 延迟，只能"发一条、等、判断、再发"）。
 
@@ -636,3 +636,8 @@ rpc.py status                                            # 汇总状态
 rpc.py call port.close '{}' --danger                      # 关串口
 rpc.py call link.disconnect '{}' --danger                 # 断 TCP
 ```
+
+
+## Scenario Runner
+
+场景以 JSON 保存在 `profiles/scenarios/`。通过 `scenario.save/list/get/run/stop/status/delete` 管理；步骤仅支持 CommandBus 命令、有限延时和结果断言。运行时禁止递归调用 scenario 命令及所有 dangerous 命令，失败即停止。单场景最多 100 步、256KB、单次运行最长 10 分钟；停止请求在步骤边界或延时中生效，不能中断正在执行的底层命令。详见 [docs/SCENARIO_RUNNER.md](docs/SCENARIO_RUNNER.md)。
