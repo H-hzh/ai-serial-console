@@ -19,9 +19,20 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    env:
+      # Keep test output deterministic across Windows locales/code pages.
+      PYTHONUTF8: "1"
+      # CI is headless; Qt tests should use the offscreen platform plugin.
+      QT_QPA_PLATFORM: offscreen
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install Linux Qt runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1
 
       - name: Set up Python
         uses: actions/setup-python@v5
