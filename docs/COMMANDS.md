@@ -1,6 +1,6 @@
 # 命令参考（自动生成，勿手改）
 
-共 **76** 条命令。本文件由 `python tools/gen_docs.py` 从 `core/app.py` 的命令表生成，
+共 **77** 条命令。本文件由 `python tools/gen_docs.py` 从 `core/app.py` 的命令表生成，
 改动命令后请重新生成本文件。
 
 调用方式（任选其一，能力完全一致）：
@@ -92,6 +92,16 @@ _无参数_
 | `since_seq` | integer |  | `-1` | 从哪个序号之后开始算；传 -1 表示从当前时刻算。主动发送后想保证不漏应答，先取 last_seq 再传进来 |
 
 返回：frames 列表，结构同 frames.tail
+
+### `protocol.analyze`
+
+分析最近捕获帧：公共帧头/帧尾、字节分布、长度字段、校验候选与协议特征；只读启发式分析
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `last_n` | integer |  | `100` | 分析最近多少帧（2~200） |
+
+返回：{count, signatures, length_fields, checksum_candidates, byte_positions, examples}
 
 ### `frames.inspect`
 

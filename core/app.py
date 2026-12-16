@@ -25,6 +25,7 @@ from .script_job import JobLimits
 from .scripts import ScriptEngine, check_loop_risk, safe_script_path
 from .serial_mgr import SerialManager
 from .scenarios import ScenarioStore, ScenarioRunner
+from .protocol_analyzer import analyze_frames
 from .session import CODECS, Session
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -456,6 +457,10 @@ class App:
                       "data": {"type": "string", "desc": "整帧 HEX（含校验字段）", "required": True},
                       "at": {"type": "string", "desc": "校验字段位置：last(末尾1字节) / last2(末尾2字节小端) / auto(全部尝试)", "default": "auto"},
                   }, returns="{matches:[{algo,field,ok}], best}"))
+        r(Command("protocol.analyze", "分析最近捕获帧：公共帧头/帧尾、字节分布、长度字段、校验候选与协议特征；只读启发式分析", "readonly",
+                  self.cmd_protocol_analyze, params={
+                      "last_n": {"type": "integer", "desc": "分析最近多少帧（2~200）", "default": 100, "min": 2, "max": 200},
+                  }, returns="{count, signatures, length_fields, checksum_candidates, byte_positions, examples}"))
         r(Command("frames.inspect", "帧结构探测：对缓冲区最近帧找公共帧头、长度字段偏移/字节序、固定尾，给出可用于 framing.set 的规则建议", "readonly",
                   self.cmd_frames_inspect, params={
                       "last_n": {"type": "integer", "desc": "分析最近多少帧", "default": 50},
@@ -1239,6 +1244,11 @@ class App:
                                        "order": order, "ok": True, "body_len": idx})
         best = candidates[0]["algo"] if candidates else ""
         return {"data_len": len(payload), "at": at, "matches": candidates, "best": best}
+
+    def cmd_protocol_analyze(self, last_n: int = 100) -> dict:
+        """对最近捕获帧做只读启发式分析，不自动更改连接或断帧规则。"""
+        frames = self.buffer.raw_frames(max(2, min(200, int(last_n))))
+        return analyze_frames((frame.raw for frame in frames), limit=last_n)
 
     def cmd_frames_inspect(self, last_n: int = 50) -> dict:
         frames = [f.raw for f in self.buffer.raw_frames(max(2, int(last_n)))]
