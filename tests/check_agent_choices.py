@@ -106,6 +106,8 @@ def main() -> int:
        _scenario_intent_allowed("scenario.run", "现在执行这个场景"))
     ck("否定执行语句不会误触发运行",
        not _scenario_intent_allowed("scenario.run", "不要执行，只展示方案"))
+    ck("不执行的简短否定也必须拒绝",
+       not _scenario_intent_allowed("scenario.run", "不执行，先展示方案"))
     ck("否定保存不影响同句明确执行",
        _scenario_intent_allowed("scenario.run", "不要保存，但请执行这个场景"))
     ck("否定执行不影响同句明确保存",
