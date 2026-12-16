@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -35,11 +36,9 @@ def _scenario_intent_allowed(command: str, message: str) -> bool:
     if actions is None:
         return True
     text = str(message or "").lower()
-    import re
-
     action_pattern = "|".join(map(re.escape, actions))
     # A nearby negation overrides an otherwise matching action word.
-    if re.search(rf"(?:不要|别|无需|不需要|不用|暂不|禁止|不想).{{0,10}}(?:{action_pattern})", text):
+    if re.search(rf"(?:不要|别|无需|不需要|不用|暂不|禁止|不想)\\s*(?:帮我)?\\s*(?:再)?\\s*(?:去)?\\s*(?:{action_pattern})", text):
         return False
     return bool(re.search(rf"(?:{action_pattern})", text))
 
