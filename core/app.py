@@ -561,7 +561,7 @@ class App:
                       "name": {"type": "string", "required": True}}, returns="场景定义"))
         r(Command("scenario.save", "校验并保存场景定义（JSON 步骤，不执行任意代码）", "write", self.cmd_scenario_save, params={
                       "scenario": {"type": "object", "required": True}}, returns="{saved, steps, path}"))
-        r(Command("scenario.run", "顺序执行场景；仅允许非危险 CommandBus 命令，失败即停止", "write", self.cmd_scenario_run, params={
+        r(Command("scenario.run", "执行可能向真实设备发送数据的自动化场景；必须显式授权，失败即停止", "dangerous", self.cmd_scenario_run, params={
                       "name": {"type": "string", "required": True},
                       "timeout_ms": {"type": "integer", "default": 600000, "min": 1, "max": 600000}}, returns="{ok, completed, results}"))
         r(Command("scenario.stop", "请求停止当前场景（在步骤边界或 delay 中生效）", "write", self.cmd_scenario_stop, returns="{stop_requested, running}"))

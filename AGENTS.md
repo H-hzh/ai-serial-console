@@ -13,7 +13,7 @@
 | 项目根 | 本仓库根目录（下面用 `python` 指代已激活环境里的解释器） |
 | Python | 任意 Python 3.10+，依赖见 `requirements.txt`（`pip install -r requirements.txt`） |
 | 控制端口 | HTTP `8766`、MCP `8765`（都只监听 `127.0.0.1`） |
-| 命令数 | 77（只读 34 / 写入 35 / 危险 8） |
+| 命令数 | 77（只读 34 / 写入 34 / 危险 9） |
 | 解析脚本 | `scripts/receive/*.py`，改文件 ≤100ms 自动热重载 |
 | 会话 | 可同时开多路（2 串口 / 串口+TCP），各自独立缓冲与脚本，`session.use` 切换 |
 
@@ -646,3 +646,7 @@ rpc.py call link.disconnect '{}' --danger                 # 断 TCP
 ## Protocol Analyzer
 
 `protocol.analyze` 对最近 2~200 帧做只读启发式分析，输出常量字节位置、公共帧头/帧尾、候选长度字段、尾部校验候选和协议特征。分析结果仅作提示，不会自动应用断帧规则或发送设备命令。
+
+## AI 协作边界
+
+AI 可调用 `protocol.analyze` 进行只读分析，并可按用户明确要求保存场景定义。由于 `scenario.run` 可能对真实设备产生写入或控制动作，该命令标记为 dangerous，必须显式授权；AI 不得将“生成/设计场景”推断为“执行场景”。
