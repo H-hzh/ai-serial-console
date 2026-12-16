@@ -1,7 +1,6 @@
 """Read-only protocol analysis view backed by protocol.analyze."""
 from __future__ import annotations
 
-import json
 
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QPushButton, QSplitter, QTableWidget,
