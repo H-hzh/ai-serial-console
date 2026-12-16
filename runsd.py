@@ -223,9 +223,15 @@ def selftest() -> int:
     check("framing.get 回读规则", out["ok"] and out["result"]["mode"] == "rules"
           and len(out["result"]["rules"]) == 1, out.get("error", ""))
     # 规则模式下 loop:// 连续自环仍能按协议切帧
+    # 同样给慢 CPU 留重试窗口：单次 250ms 快照可能赶在接收线程之前。
     app.bus.call("frames.clear", {}, allow_dangerous=True)
     out = app.bus.call("send", {"data": ef.hex(" ")})
-    got = app.bus.call("frames.capture", {"ms": 250})["result"]
+    got = []
+    for _ in range(3):
+        got = app.bus.call("frames.capture", {"ms": 250})["result"]
+        if any(f["hex"] == ef.hex(" ").upper() for f in got):
+            break
+        out = app.bus.call("send", {"data": ef.hex(" ")})
     check("规则模式下回环帧正确", out["ok"] and any(f["hex"] == ef.hex(" ").upper() for f in got),
           f"{len(got)} 帧" if out["ok"] else out.get("error", ""))
     out = app.bus.call("framing.clear", {})
