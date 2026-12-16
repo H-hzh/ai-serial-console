@@ -29,6 +29,10 @@ class _Bus:
                 "variable_length": True,
                 "common_header": "AA",
                 "common_tail": "55",
+                "format": {
+                    "description": "AA [长度@1:1B, 帧长=值+2, 2/2] ... [sum8@尾1B, 2/2]",
+                    "matched_ratio": 1.0,
+                },
                 "signatures": [
                     {"protocol": "demo-like", "confidence": "medium", "reason": "test"}
                 ],
@@ -62,8 +66,12 @@ def main() -> int:
         page.refresh()
         assert app.bus.calls == [("protocol.analyze", {"last_n": 100}, "gui")]
         assert "已分析 2 帧" in page.status.text()
+        assert "帧格式推测" in page.summary.toPlainText()
+        assert "长度@1" in page.summary.toPlainText()
+        assert "主要字段匹配率：1.0" in page.summary.toPlainText()
         assert "公共帧头：AA" in page.summary.toPlainText()
         assert "sum8" in page.summary.toPlainText()
+        assert page.positions.columnCount() == 5
         assert page.positions.rowCount() == 1
         assert page.examples.rowCount() == 1
         assert page.examples.item(0, 2).text() == "AA 02 01 55"

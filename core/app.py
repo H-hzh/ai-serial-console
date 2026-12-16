@@ -460,7 +460,7 @@ class App:
         r(Command("protocol.analyze", "分析最近捕获帧：公共帧头/帧尾、字节分布、长度字段、校验候选与协议特征；只读启发式分析", "readonly",
                   self.cmd_protocol_analyze, params={
                       "last_n": {"type": "integer", "desc": "分析最近多少帧（2~200）", "default": 100, "min": 2, "max": 200},
-                  }, returns="{count, signatures, length_fields, checksum_candidates, byte_positions, examples}"))
+                  }, returns="{count, format, signatures, length_fields, checksum_candidates, byte_positions, examples}"))
         r(Command("frames.inspect", "帧结构探测：对缓冲区最近帧找公共帧头、长度字段偏移/字节序、固定尾，给出可用于 framing.set 的规则建议", "readonly",
                   self.cmd_frames_inspect, params={
                       "last_n": {"type": "integer", "desc": "分析最近多少帧", "default": 50},

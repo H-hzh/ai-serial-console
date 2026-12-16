@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from functools import reduce
 from typing import Iterable
 
 
@@ -9,10 +10,13 @@ def _hex(data: bytes) -> str:
     return " ".join(f"{b:02X}" for b in data)
 
 
+_OTA_CMDS = {0x01, 0x05, 0x11, 0x12, 0x13}
+
+
 def _checksum_matches(frames: list[bytes]) -> list[dict]:
     algorithms = {
         "sum8": (1, lambda b: sum(b) & 0xFF),
-        "xor8": (1, lambda b: __import__("functools").reduce(int.__xor__, b, 0)),
+        "xor8": (1, lambda b: reduce(int.__xor__, b, 0)),
         "lrc": (1, lambda b: (-sum(b)) & 0xFF),
         "crc8": (1, lambda b: _crc8(b)),
         "crc16_modbus": (2, lambda b: _crc16(b, 0xA001, 0xFFFF, 0x0000)),
@@ -22,17 +26,20 @@ def _checksum_matches(frames: list[bytes]) -> list[dict]:
     for name, (width, fn) in algorithms.items():
         for endian in (("be", "le") if width == 2 else ("be",)):
             valid = 0
+            checked = 0
             for frame in frames:
                 if len(frame) <= width:
                     continue
+                checked += 1
                 calc = fn(frame[:-width])
                 expected = calc.to_bytes(width, "big" if endian == "be" else "little")
                 valid += frame[-width:] == expected
-            ratio = valid / len(frames) if frames else 0
+            # 分母只算真正参与校验的帧；短帧跳过不应拉低匹配率
+            ratio = valid / checked if checked else 0
             if ratio >= 0.8:
                 found.append({"algorithm": name, "field": "trailing", "width": width,
                               "byte_order": endian, "matches": valid,
-                              "samples": len(frames), "ratio": round(ratio, 3)})
+                              "samples": checked, "ratio": round(ratio, 3)})
     return sorted(found, key=lambda x: (-x["ratio"], x["algorithm"], x["byte_order"]))
 
 
@@ -62,23 +69,76 @@ def _crc16(data: bytes, polynomial: int, initial: int, xorout: int) -> int:
 def _length_candidates(frames: list[bytes], prefix_len: int) -> list[dict]:
     if len(frames) < 2:
         return []
-    max_width = min(len(f) for f in frames)
+    max_width = max(len(f) for f in frames)
     out = []
-    for offset in range(prefix_len, min(prefix_len + 12, max_width)):
+    # 不按最短帧截断搜索窗口：变长样本里短帧可能只有 14 字节，长帧却有 46 字节
+    for offset in range(prefix_len, min(prefix_len + 16, max_width)):
         for width in (1, 2):
-            if offset + width > max_width:
-                continue
-            for endian in ("big", "little"):
-                biases = {len(frame) - int.from_bytes(frame[offset:offset + width], endian)
-                          for frame in frames}
-                if len(biases) == 1:
-                    bias = biases.pop()
-                    values = [int.from_bytes(f[offset:offset + width], endian) for f in frames]
-                    if len(set(values)) > 1:
-                        out.append({"offset": offset, "width": width, "byte_order": endian,
-                                    "length_bias": bias, "matches": len(frames),
-                                    "confidence": "high"})
-    return out
+            # 单字节不存在字节序差异，避免同一候选报两遍
+            endians = ("big",) if width == 1 else ("big", "little")
+            for endian in endians:
+                votes: Counter[int] = Counter()
+                usable = 0
+                for frame in frames:
+                    if len(frame) < offset + width:
+                        continue
+                    usable += 1
+                    value = int.from_bytes(frame[offset:offset + width], endian)
+                    votes[len(frame) - value] += 1
+                if usable < 2:
+                    continue
+                bias, matches = votes.most_common(1)[0]
+                ratio = matches / usable
+                values = {
+                    int.from_bytes(f[offset:offset + width], endian)
+                    for f in frames if len(f) >= offset + width
+                }
+                # 多数样本一致即可；少量截断/异类帧不应让整个候选消失
+                if ratio >= 0.8 and len(values) > 1:
+                    out.append({"offset": offset, "width": width, "byte_order": endian,
+                                "length_bias": bias, "matches": matches,
+                                "samples": usable, "ratio": round(ratio, 3),
+                                "outliers": usable - matches,
+                                "confidence": "high" if ratio >= 0.95 else "medium"})
+    return sorted(out, key=lambda x: (-x["ratio"], x["offset"], x["width"]))
+
+
+def _frame_format(prefix_hex: str, tail_hex: str,
+                  lengths: list[dict], checksums: list[dict]) -> dict:
+    """把分散的候选拼成一条可读的帧格式推测。"""
+    length = None
+    checksum = None
+    if lengths:
+        best = lengths[0]
+        length = {"offset": best["offset"], "width": best["width"],
+                  "bias": best["length_bias"], "matches": best["matches"],
+                  "samples": best["samples"], "ratio": best["ratio"]}
+    if checksums:
+        best = checksums[0]
+        checksum = {"algorithm": best["algorithm"], "width": best["width"],
+                    "matches": best["matches"], "samples": best["samples"],
+                    "ratio": best["ratio"]}
+    parts = []
+    if prefix_hex:
+        parts.append(prefix_hex)
+    if length:
+        bias = length["bias"]
+        bias_text = f"帧长=值+{bias}" if bias >= 0 else f"帧长=值{bias}"
+        parts.append(f"[长度@{length['offset']}:{length['width']}B, {bias_text}, "
+                     f"{length['matches']}/{length['samples']}]")
+    parts.append("...")
+    if checksum:
+        parts.append(f"[{checksum['algorithm']}@尾{checksum['width']}B, "
+                     f"{checksum['matches']}/{checksum['samples']}]")
+    if tail_hex:
+        parts.append(tail_hex)
+    ratios = [x["ratio"] for x in (length, checksum) if x]
+    return {
+        "description": " ".join(parts),
+        "length": length,
+        "checksum": checksum,
+        "matched_ratio": round(min(ratios), 3) if ratios else None,
+    }
 
 
 def analyze_frames(raw_frames: Iterable[bytes], limit: int = 100) -> dict:
@@ -95,16 +155,23 @@ def analyze_frames(raw_frames: Iterable[bytes], limit: int = 100) -> dict:
     while suffix < min_len - prefix and all(f[-1-suffix] == frames[0][-1-suffix] for f in frames):
         suffix += 1
     positions = []
-    for offset in range(min_len):
-        counts = Counter(f[offset] for f in frames)
+    # 按最长帧展开：变长样本中，只在长帧出现的字段对写解析脚本同样重要
+    for offset in range(max_len):
+        values = [f[offset] for f in frames if len(f) > offset]
+        counts = Counter(values)
         positions.append({"offset": offset, "unique": len(counts),
-                          "constant": len(counts) == 1,
+                          "constant": len(counts) == 1, "samples": len(values),
                           "most_common": [{"value": f"{b:02X}", "count": n}
                                           for b, n in counts.most_common(3)]})
     signatures = []
-    if all(len(f) >= 5 and f[:2] == b"\xFE\xFE" for f in frames):
-        signatures.append({"protocol": "FEFE-OTA-like", "confidence": "high",
-                           "reason": "所有样本均以 FE FE 开头"})
+    if all(len(f) >= 2 and f[:2] == b"\xFE\xFE" for f in frames):
+        ota_hits = sum(1 for f in frames if len(f) >= 5 and f[4] in _OTA_CMDS)
+        if ota_hits / len(frames) >= 0.8:
+            signatures.append({"protocol": "FEFE-OTA-like", "confidence": "high",
+                               "reason": f"均以 FE FE 开头，且 {ota_hits}/{len(frames)} 帧命令字属于 OTA 命令集"})
+        else:
+            signatures.append({"protocol": "FEFE-prefixed (generic)", "confidence": "medium",
+                               "reason": "均以 FE FE 开头，但命令字段不符合已知 OTA 特征"})
     if all(len(f) >= 4 and 1 <= f[0] <= 247 and f[1] in (1,2,3,4,5,6,15,16,17,22,23)
            for f in frames):
         signatures.append({"protocol": "Modbus-RTU-like", "confidence": "medium",
@@ -114,12 +181,15 @@ def analyze_frames(raw_frames: Iterable[bytes], limit: int = 100) -> dict:
         signatures.append({"protocol": checksum[0]["algorithm"], "confidence": "high",
                            "reason": "尾部校验在多数样本中匹配"})
     lengths = _length_candidates(frames, prefix)
+    prefix_hex = _hex(frames[0][:prefix])
+    tail_hex = _hex(frames[0][-suffix:]) if suffix else ""
     examples = [{"length": len(f), "hex": _hex(f)} for f in frames[-5:]]
     return {
         "count": len(frames), "min_len": min_len, "max_len": max_len,
-        "common_header": _hex(frames[0][:prefix]),
-        "common_tail": _hex(frames[0][-suffix:]) if suffix else "",
+        "common_header": prefix_hex,
+        "common_tail": tail_hex,
         "variable_length": min_len != max_len,
+        "format": _frame_format(prefix_hex, tail_hex, lengths, checksum),
         "length_fields": lengths[:8],
         "checksum_candidates": checksum,
         "signatures": signatures,
@@ -127,6 +197,7 @@ def analyze_frames(raw_frames: Iterable[bytes], limit: int = 100) -> dict:
         "examples": examples,
         "notes": [
             "分析结果是启发式建议，不代表已确认协议。",
+            "长度字段按多数样本推断，matches/samples 为匹配比例；异常帧不否决整个候选。",
             "长度字段和校验算法需要结合更多样本及设备协议文档复核。",
             "本命令只读，不会自动修改断帧规则或向设备发送数据。"
         ]

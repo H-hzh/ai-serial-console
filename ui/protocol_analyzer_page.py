@@ -39,8 +39,8 @@ class ProtocolAnalyzerPage(QWidget):
         self.summary.setPlaceholderText("分析结果将在这里显示")
         left_layout.addWidget(self.summary)
         left_layout.addWidget(QLabel("字节位置分布"))
-        self.positions = QTableWidget(0, 4)
-        self.positions.setHorizontalHeaderLabels(["偏移", "不同值数", "固定", "常见值（次数）"])
+        self.positions = QTableWidget(0, 5)
+        self.positions.setHorizontalHeaderLabels(["偏移", "不同值数", "固定", "样本", "常见值（次数）"])
         self.positions.horizontalHeader().setStretchLastSection(True)
         left_layout.addWidget(self.positions)
         split.addWidget(left)
@@ -91,12 +91,18 @@ class ProtocolAnalyzerPage(QWidget):
             f"{result.get('max_len', 0)} 字节 | 变长："
             f"{'是' if result.get('variable_length') else '否'}"
         )
-        sections = [
+        fmt = result.get("format") or {}
+        sections = ["帧格式推测："]
+        sections.append(f"- {fmt.get('description') or '样本不足，无法给出稳定格式'}")
+        if fmt.get("matched_ratio") is not None:
+            sections.append(f"- 主要字段匹配率：{fmt['matched_ratio']}")
+        sections.extend([
+            "",
             f"公共帧头：{result.get('common_header') or '未发现'}",
             f"公共帧尾：{result.get('common_tail') or '未发现'}",
             "",
             "协议特征候选：",
-        ]
+        ])
         signatures = result.get("signatures") or []
         sections.extend(
             f"- {item.get('protocol')}（置信度：{item.get('confidence')}）：{item.get('reason')}"
@@ -109,7 +115,8 @@ class ProtocolAnalyzerPage(QWidget):
         sections.extend(
             f"- 偏移 {item.get('offset')}，宽度 {item.get('width')}，"
             f"{item.get('byte_order')}，长度偏差 {item.get('length_bias')}，"
-            f"匹配 {item.get('matches')} 帧"
+            f"匹配 {item.get('matches')}/{item.get('samples', item.get('matches'))} 帧"
+            f"（{item.get('ratio', '—')}，置信度 {item.get('confidence', '—')}）"
             for item in lengths
         )
         if not lengths:
@@ -136,7 +143,8 @@ class ProtocolAnalyzerPage(QWidget):
             )
             values = [
                 str(item.get("offset", "")), str(item.get("unique", "")),
-                "是" if item.get("constant") else "否", common,
+                "是" if item.get("constant") else "否",
+                str(item.get("samples", "")), common,
             ]
             for col, value in enumerate(values):
                 self.positions.setItem(row, col, QTableWidgetItem(value))

@@ -256,7 +256,7 @@ _无参数_
 |---|---|---|---|---|
 | `last_n` | integer |  | `100` | 分析最近多少帧（2~200） |
 
-返回：{count, signatures, length_fields, checksum_candidates, byte_positions, examples}
+返回：{count, format, signatures, length_fields, checksum_candidates, byte_positions, examples}
 
 ### `scenario.get`
 
