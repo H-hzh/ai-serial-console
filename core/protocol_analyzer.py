@@ -85,6 +85,8 @@ def analyze_frames(raw_frames: Iterable[bytes], limit: int = 100) -> dict:
     frames = [bytes(f) for f in list(raw_frames)[-max(2, min(int(limit), 200)):] if f]
     if not frames:
         return {"count": 0, "error": "没有可分析的帧"}
+    if len(frames) < 2:
+        return {"count": len(frames), "error": "至少需要 2 帧才能进行结构推断"}
     min_len, max_len = min(map(len, frames)), max(map(len, frames))
     prefix = 0
     while prefix < min_len and all(f[prefix] == frames[0][prefix] for f in frames):
