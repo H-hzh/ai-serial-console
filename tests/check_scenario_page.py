@@ -41,7 +41,7 @@ def main() -> int:
             assert page.scenarios.item(0).text() == "UI 冒烟场景"
 
             loaded = page._call("scenario.get", {"name": "UI 冒烟场景"})
-            assert loaded["ok"] and loaded["result"]["steps"] == spec["steps"]
+            assert loaded["ok"], loaded\n            normalized = loaded["result"]\n            assert normalized["version"] == 1\n            assert normalized["steps"][0] == {\n                "type": "command", "command": "app.status", "args": {}, "label": ""\n            }\n            assert normalized["steps"][1] == {\n                "type": "delay", "ms": 10, "label": ""\n            }
             page.scenarios.setCurrentRow(0)
             qt.processEvents()
             assert page.name.toPlainText() == "UI 冒烟场景"
