@@ -30,17 +30,46 @@ _SCENARIO_INTENT = {
 }
 
 
+_NEGATIONS = (
+    "不要", "不用", "不需", "不需要", "无需", "别", "勿", "莫", "暂不", "禁止",
+    "不想", "不能", "不会", "不可", "未能", "没有授权", "未授权", "未经授权",
+    "尚未授权", "没有", "未", "不",
+)
+# 动作词后接这些成分时是描述/名词（"运行时"、"执行器"、"保存的文件"），不是祈使指令
+_NON_IMPERATIVE = (
+    "时", "中", "后", "前", "的", "了", "过", "着", "器", "日志", "情况",
+    "结果", "状态", "报错", "错误", "失败", "成功", "速度", "时间", "环境",
+    "模式", "参数", "配置", "记录", "文件", "机制", "详情", "内容", "说明",
+    "示例", "脚本", "命令", "功能", "方式", "方法",
+)
+_CLAUSE_SPLIT = re.compile(r"[，,。；;！!？?\n、]")
+
+
 def _scenario_intent_allowed(command: str, message: str) -> bool:
-    """Fail closed: scenario mutations/execution need explicit intent in this turn."""
+    """Fail closed: scenario mutations/execution need explicit intent in this turn.
+
+    分句判断：同一句里的否定词否决其后的动作词；"运行时/运行日志"这类
+    描述性用法不算指令。任何一句出现未否定、非描述性的动作词才放行。
+    """
     actions = _SCENARIO_INTENT.get(command)
     if actions is None:
         return True
     text = str(message or "").lower()
-    action_pattern = "|".join(map(re.escape, actions))
-    # A nearby negation overrides an otherwise matching action word.
-    if re.search(rf"(?:不要|别|无需|不需要|不用|暂不|禁止|不想|不|未授权|未经授权|没有授权|尚未授权)\s*(?:帮我)?\s*(?:再)?\s*(?:去)?\s*(?:{action_pattern})", text):
-        return False
-    return bool(re.search(rf"(?:{action_pattern})", text))
+    for clause in _CLAUSE_SPLIT.split(text):
+        for action in actions:
+            start = 0
+            while True:
+                idx = clause.find(action, start)
+                if idx < 0:
+                    break
+                start = idx + len(action)
+                if any(neg in clause[:idx] for neg in _NEGATIONS):
+                    continue
+                tail = clause[start:]
+                if any(tail.startswith(x) for x in _NON_IMPERATIVE):
+                    continue
+                return True
+    return False
 
 
 @dataclass

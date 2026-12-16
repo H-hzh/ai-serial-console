@@ -71,6 +71,22 @@ def _get_path(value:Any,path:str)->Any:
         else: raise KeyError(f"结果路径不存在: {path}")
     return cur
 
+def _assert_passed(check: str, actual: Any, value: Any = None) -> bool:
+    """断言判断；contains 对标量退化为相等，避免 int in int 的 TypeError。"""
+    if check == "truthy":
+        return bool(actual)
+    if check == "equals":
+        return actual == value
+    if check == "contains":
+        if isinstance(actual, (str, bytes, list, tuple, set, dict)):
+            try:
+                return value in actual
+            except TypeError:
+                return False
+        return actual == value
+    return actual is not None
+
+
 class ScenarioRunner:
     def __init__(self,call:Callable[[str,dict],dict]):
         self._call=call; self._lock=threading.Lock(); self._active=False; self._cancel=threading.Event()
@@ -81,10 +97,11 @@ class ScenarioRunner:
         spec=ScenarioStore.validate(scenario); timeout_ms=max(1,min(int(timeout_ms),MAX_RUN_MS))
         if not self._lock.acquire(False): raise RuntimeError("已有场景正在执行")
         self._active=True; self._cancel.clear(); start=time.monotonic(); results=[]; last=None
+        elapsed=lambda: round((time.monotonic()-start)*1000, 1)
         try:
             for i,step in enumerate(spec["steps"]):
-                if self._cancel.is_set(): return {"ok":False,"cancelled":True,"completed":i,"total":len(spec["steps"]),"results":results}
-                if (time.monotonic()-start)*1000>timeout_ms: return {"ok":False,"timeout":True,"completed":i,"total":len(spec["steps"]),"results":results}
+                if self._cancel.is_set(): return {"ok":False,"cancelled":True,"completed":i,"total":len(spec["steps"]),"results":results,"elapsed_ms":elapsed()}
+                if (time.monotonic()-start)*1000>timeout_ms: return {"ok":False,"timeout":True,"completed":i,"total":len(spec["steps"]),"results":results,"elapsed_ms":elapsed()}
                 row={"index":i,"type":step["type"],"label":step.get("label","")}
                 try:
                     if step["type"]=="delay":
@@ -96,13 +113,13 @@ class ScenarioRunner:
                         last=response.get("result"); row.update(command=step["command"],result=last)
                     else:
                         actual=_get_path(last,step.get("path","")); check=step["check"]
-                        passed=(bool(actual) if check=="truthy" else actual==step.get("value") if check=="equals" else step.get("value") in actual if check=="contains" else actual is not None)
+                        passed=_assert_passed(check, actual, step.get("value"))
                         row.update(check=check,actual=actual,passed=passed)
                         if not passed: raise AssertionError("场景断言失败")
                     row["ok"]=True
                 except Exception as exc:
                     row.update(ok=False,error=f"{type(exc).__name__}: {exc}"); results.append(row)
-                    return {"ok":False,"failed_step":i,"completed":i,"total":len(spec["steps"]),"results":results,"elapsed_ms":round((time.monotonic()-start)*1000,1)}
+                    return {"ok":False,"failed_step":i,"completed":i,"total":len(spec["steps"]),"results":results,"elapsed_ms":elapsed()}
                 results.append(row)
-            return {"ok":True,"completed":len(results),"total":len(spec["steps"]),"results":results,"elapsed_ms":round((time.monotonic()-start)*1000,1)}
+            return {"ok":True,"completed":len(results),"total":len(spec["steps"]),"results":results,"elapsed_ms":elapsed()}
         finally: self._active=False; self._lock.release()

@@ -39,6 +39,15 @@ def main() -> int:
     w.tabs.setCurrentIndex(0)
     app.processEvents()
     ck("切回实时终端→工作台高亮", checked_names() == ["工作台"])
+    for index, name in ((2, "协议解析"), (3, "场景编排"), (4, "实时波形")):
+        w.tabs.setCurrentIndex(index)
+        app.processEvents()
+        ck("切到标签 %d→%s高亮" % (index, name), checked_names() == [name])
+        w.nav_buttons[name].click()
+        app.processEvents()
+        ck("点击%s→切到标签 %d" % (name, index), w.tabs.currentIndex() == index)
+    w.tabs.setCurrentIndex(0)
+    app.processEvents()
 
     # 下拉框与数字框必须共用图片箭头；空自定义按钮会画成无色块
     # AI 助手导航项：第一次展开面板，再点一次收起，高亮回到原项

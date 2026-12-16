@@ -55,6 +55,55 @@ def main():
             ],
         })
         assert not fail["ok"] and fail["failed_step"] == 1
+        assert "elapsed_ms" in result and "elapsed_ms" in fail
+        assert isinstance(result["elapsed_ms"], (int, float))
+
+        # contains 断言遇到标量（int）时不应抛 TypeError
+        def scalar_call(cmd, args):
+            return {"ok": True, "result": {"count": 12}}
+        scalar_runner = ScenarioRunner(scalar_call)
+        scalar_ok = scalar_runner.run({
+            "name": "scalar",
+            "steps": [
+                {"type": "command", "command": "demo", "args": {}},
+                {"type": "assert", "check": "contains", "path": "count", "value": 12},
+            ],
+        })
+        assert scalar_ok["ok"] and scalar_ok["results"][1]["passed"]
+        scalar_bad = scalar_runner.run({
+            "name": "scalar_bad",
+            "steps": [
+                {"type": "command", "command": "demo", "args": {}},
+                {"type": "assert", "check": "contains", "path": "count", "value": 2},
+            ],
+        })
+        assert not scalar_bad["ok"] and "TypeError" not in scalar_bad["results"][1]["error"]
+
+        # 取消与超时分支也必须返回统一结构（含 elapsed_ms）
+        holder = {}
+
+        def cancel_call(cmd, args):
+            holder["runner"].stop()
+            return {"ok": True, "result": {}}
+
+        cancelling = ScenarioRunner(cancel_call)
+        holder["runner"] = cancelling
+        cancelled = cancelling.run({
+            "name": "cancel",
+            "steps": [
+                {"type": "command", "command": "demo", "args": {}},
+                {"type": "command", "command": "demo", "args": {}},
+            ],
+        })
+        assert cancelled.get("cancelled") and "elapsed_ms" in cancelled
+        timed = runner.run({
+            "name": "timeout",
+            "steps": [
+                {"type": "delay", "ms": 50},
+                {"type": "command", "command": "demo", "args": {}},
+            ],
+        }, timeout_ms=1)
+        assert timed.get("timeout") and "elapsed_ms" in timed
     print("check_scenarios: PASS")
 
 

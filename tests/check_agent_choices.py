@@ -116,6 +116,16 @@ def main() -> int:
        not _scenario_intent_allowed("scenario.delete", "帮我看看这个场景"))
     ck("明确停止指令允许停止",
        _scenario_intent_allowed("scenario.stop", "停止当前场景"))
+    ck("不要在运行时改配置不授权运行",
+       not _scenario_intent_allowed("scenario.run", "不要在运行时改配置"))
+    ck("场景中描述报错不授权运行",
+       not _scenario_intent_allowed("scenario.run", "这个场景运行时报错了"))
+    ck("询问运行日志不授权运行",
+       not _scenario_intent_allowed("scenario.run", "运行日志在哪"))
+    ck("运行这个场景仍可授权",
+       _scenario_intent_allowed("scenario.run", "请运行这个场景"))
+    ck("执行器一词不误触发运行",
+       not _scenario_intent_allowed("scenario.run", "执行器在哪配置"))
 
     passed = sum(1 for _, ok, _ in checks if ok)
     for name, ok, extra in checks:
