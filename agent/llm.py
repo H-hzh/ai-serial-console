@@ -21,6 +21,28 @@ from .tools import build_tools
 
 MAX_TOOL_ROUNDS = 8
 
+_SCENARIO_INTENT = {
+    "scenario.save": ("保存", "存储"),
+    "scenario.run": ("执行", "运行", "启动"),
+    "scenario.delete": ("删除", "移除"),
+    "scenario.stop": ("停止", "终止", "中止"),
+}
+
+
+def _scenario_intent_allowed(command: str, message: str) -> bool:
+    """Fail closed: scenario mutations/execution need explicit intent in this turn."""
+    actions = _SCENARIO_INTENT.get(command)
+    if actions is None:
+        return True
+    text = str(message or "").lower()
+    import re
+
+    action_pattern = "|".join(map(re.escape, actions))
+    # A nearby negation overrides an otherwise matching action word.
+    if re.search(rf"(?:不要|别|无需|不需要|不用|暂不|禁止|不想).{{0,10}}(?:{action_pattern})", text):
+        return False
+    return bool(re.search(rf"(?:{action_pattern})", text))
+
 
 @dataclass
 class LLMConfig:
@@ -145,8 +167,16 @@ class AgentLoop:
                     args = json.loads(raw_args) if raw_args.strip() else {}
                 except json.JSONDecodeError:
                     args = {}
-                result = self.bus.call(name, args, source="ai",
-                                       allow_dangerous=self.config.allow_dangerous)
+                if not _scenario_intent_allowed(name, message):
+                    result = {
+                        "ok": False,
+                        "command": name,
+                        "error": ("本轮用户消息没有明确授权该场景操作；"
+                                  "请先向用户展示方案，并等待其明确要求保存、执行、删除或停止。"),
+                    }
+                else:
+                    result = self.bus.call(name, args, source="ai",
+                                           allow_dangerous=self.config.allow_dangerous)
                 calls.append({"name": name, "args": args, "ok": result.get("ok"),
                               "elapsed_ms": result.get("elapsed_ms")})
                 self.on_event({"type": "ai_tool", "name": name, "args": args, "ok": result.get("ok")})
