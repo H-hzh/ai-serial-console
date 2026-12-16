@@ -125,7 +125,7 @@ class ProtocolAnalyzerPage(QWidget):
             sections.append("- 未发现稳定候选")
         sections.extend(["", "注意事项："])
         sections.extend(f"- {note}" for note in result.get("notes", []))
-        self.summary.setPlainText("\\n".join(sections))
+        self.summary.setPlainText("\n".join(sections))
 
         positions = result.get("byte_positions") or []
         self.positions.setRowCount(len(positions))
