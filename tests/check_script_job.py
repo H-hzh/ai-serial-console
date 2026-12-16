@@ -422,11 +422,11 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as td:
         eng2 = _ScriptEngine(Path(td) / "life", isolation="process")
-        eng2.create("p", "def parse(raw):\\n    return {'ok': 1}\\n")
+        eng2.create("p", "def parse(raw):\n    return {'ok': 1}\n")
         with patch.object(_atexit, "register", wraps=_atexit.register) as register_cb, \
                 patch.object(_atexit, "unregister", wraps=_atexit.unregister) as unregister_cb:
             for _ in range(5):
-                eng2.validate("p", [b"\\x01"], 1)
+                eng2.validate("p", [b"\x01"], 1)
             ck("validate 多次不累积 atexit 回调",
                register_cb.call_count == 5 and unregister_cb.call_count == 5,
                f"register={register_cb.call_count} unregister={unregister_cb.call_count}")
