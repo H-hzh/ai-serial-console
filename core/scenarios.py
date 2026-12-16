@@ -4,7 +4,7 @@ import json, re, threading, time
 from pathlib import Path
 from typing import Any, Callable
 
-_NAME = re.compile(r"^[\\w .()\\-]{1,64}$", re.UNICODE)
+_NAME = re.compile(r"^[\w .()\-]{1,64}$", re.UNICODE)
 MAX_STEPS, MAX_BYTES, MAX_DELAY_MS, MAX_RUN_MS = 100, 256*1024, 30000, 600000
 
 class ScenarioStore:
