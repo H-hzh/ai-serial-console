@@ -609,16 +609,6 @@ _无参数_
 
 返回：{sent, frames:[...], frame_count, unmatched_frames, timeout, seq_start, seq_end, elapsed_ms}
 
-### `scenario.run`
-
-顺序执行场景；仅允许非危险 CommandBus 命令，失败即停止
-
-| 参数 | 类型 | 必填 | 默认 | 说明 |
-|---|---|---|---|---|
-| `name` | string | 是 | `""` | 场景名称 |
-| `timeout_ms` | integer |  | `600000` | 总执行超时，1~600000ms |
-
-返回：{ok, completed, results}
 
 ### `scenario.save`
 
@@ -735,6 +725,17 @@ _无参数_
 返回：{stopped: true}
 
 ## 危险命令（7 条）
+
+### `scenario.run`
+
+顺序执行场景；仅允许非危险 CommandBus 命令，失败即停止
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | `""` | 场景名称 |
+| `timeout_ms` | integer |  | `600000` | 总执行超时，1~600000ms |
+
+返回：{ok, completed, results}
 
 ### `frames.clear`
 
