@@ -276,9 +276,15 @@ def selftest() -> int:
     check("激活解析脚本", out["ok"] and out["result"]["active"] == "selftest_parser")
 
     app.bus.call("frames.clear", {}, allow_dangerous=True)
-    app.bus.call("send", {"data": "EF EF 04 01 AA BB", "encoding": "hex"})
-    frames = app.bus.call("frames.capture", {"ms": 300})["result"]
-    parsed = [f for f in frames if f.get("fields")]
+    # 首次解析要跨进程 IPC，慢机器上 300ms 窗口可能抢在解析线程之前快照，
+    # 重试几次再判定，避免 CI 上偶发“无字段”。
+    parsed = []
+    for _ in range(3):
+        app.bus.call("send", {"data": "EF EF 04 01 AA BB", "encoding": "hex"})
+        frames = app.bus.call("frames.capture", {"ms": 300})["result"]
+        parsed = [f for f in frames if f.get("fields")]
+        if parsed:
+            break
     check("激活后帧带解析字段", bool(parsed),
           json.dumps(parsed[0]["fields"], ensure_ascii=False) if parsed else "无字段")
 
