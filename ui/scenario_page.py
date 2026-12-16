@@ -8,9 +8,9 @@ from __future__ import annotations
 import json
 import threading
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Signal, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFormLayout, QHBoxLayout, QInputDialog, QLabel,
+    QAbstractItemView, QHBoxLayout, QInputDialog, QLabel,
     QListWidget, QMessageBox, QPushButton, QSplitter, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -122,7 +122,7 @@ class ScenarioPage(QWidget):
         self.scenarios.clear()
         for item in out["result"]:
             self.scenarios.addItem(item["name"])
-        matches = self.scenarios.findItems(selected, 0) if selected else []
+        matches = self.scenarios.findItems(selected, Qt.MatchFlag.MatchExactly) if selected else []
         if matches:
             self.scenarios.setCurrentItem(matches[0])
         self.scenarios.blockSignals(False)
@@ -246,9 +246,10 @@ class ScenarioPage(QWidget):
         out = self._call("scenario.save", {"scenario": data})
         if not out.get("ok"):
             QMessageBox.warning(self, "保存失败", out.get("error", "未知错误"))
-            return
+            return False
         self.status.setText(f'已保存：{out["result"].get("saved", data["name"])}')
         self._refresh()
+        return True
 
     def _delete(self):
         item = self.scenarios.currentItem()
@@ -279,7 +280,8 @@ class ScenarioPage(QWidget):
             QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
             return
-        self._save()
+        if not self._save():
+            return
         self._running = True
         self.run_button.setEnabled(False)
         self.stop_button.setEnabled(True)
