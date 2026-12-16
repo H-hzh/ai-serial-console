@@ -9,7 +9,7 @@ import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agent.llm import AgentLoop, LLMConfig
+from agent.llm import AgentLoop, LLMConfig, _scenario_intent_allowed
 from core.bus import CommandBus
 
 
@@ -95,6 +95,21 @@ def main() -> int:
            f"reply={r.reply!r} error={r.error!r}")
     finally:
         _restore("openai", prev)
+
+
+    # ---- 5. 场景工具必须由本轮用户消息明确授权 ----
+    ck("仅要求设计场景不授权保存",
+       not _scenario_intent_allowed("scenario.save", "帮我设计一个 Modbus 测试场景"))
+    ck("明确要求保存才允许保存",
+       _scenario_intent_allowed("scenario.save", "请保存这个场景"))
+    ck("明确要求执行才允许运行",
+       _scenario_intent_allowed("scenario.run", "现在执行这个场景"))
+    ck("否定执行语句不会误触发运行",
+       not _scenario_intent_allowed("scenario.run", "不要执行，只展示方案"))
+    ck("未授权删除被拒绝",
+       not _scenario_intent_allowed("scenario.delete", "帮我看看这个场景"))
+    ck("明确停止指令允许停止",
+       _scenario_intent_allowed("scenario.stop", "停止当前场景"))
 
     passed = sum(1 for _, ok, _ in checks if ok)
     for name, ok, extra in checks:
