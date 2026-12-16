@@ -93,16 +93,6 @@ _无参数_
 
 返回：frames 列表，结构同 frames.tail
 
-### `protocol.analyze`
-
-分析最近捕获帧：公共帧头/帧尾、字节分布、长度字段、校验候选与协议特征；只读启发式分析
-
-| 参数 | 类型 | 必填 | 默认 | 说明 |
-|---|---|---|---|---|
-| `last_n` | integer |  | `100` | 分析最近多少帧（2~200） |
-
-返回：{count, signatures, length_fields, checksum_candidates, byte_positions, examples}
-
 ### `frames.inspect`
 
 帧结构探测：对缓冲区最近帧找公共帧头、长度字段偏移/字节序、固定尾，给出可用于 framing.set 的规则建议
@@ -249,6 +239,16 @@ _无参数_
 _无参数_
 
 返回：{open, params, rx_bytes, tx_bytes}
+
+### `protocol.analyze`
+
+分析最近捕获帧：公共帧头/帧尾、字节分布、长度字段、校验候选与协议特征；只读启发式分析
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `last_n` | integer |  | `100` | 分析最近多少帧（2~200） |
+
+返回：{count, signatures, length_fields, checksum_candidates, byte_positions, examples}
 
 ### `profile.list`
 
@@ -726,17 +726,6 @@ _无参数_
 
 ## 危险命令（7 条）
 
-### `scenario.run`
-
-顺序执行场景；仅允许非危险 CommandBus 命令，失败即停止
-
-| 参数 | 类型 | 必填 | 默认 | 说明 |
-|---|---|---|---|---|
-| `name` | string | 是 | `""` | 场景名称 |
-| `timeout_ms` | integer |  | `600000` | 总执行超时，1~600000ms |
-
-返回：{ok, completed, results}
-
 ### `frames.clear`
 
 清空接收帧缓冲
@@ -780,6 +769,17 @@ _无参数_
 | `name` | string | 是 | `""` | 配置名 |
 
 返回：{deleted}
+
+### `scenario.run`
+
+顺序执行场景；仅允许非危险 CommandBus 命令，失败即停止
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | `""` | 场景名称 |
+| `timeout_ms` | integer |  | `600000` | 总执行超时，1~600000ms |
+
+返回：{ok, completed, results}
 
 ### `scenario.delete`
 
