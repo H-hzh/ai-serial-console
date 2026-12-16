@@ -63,21 +63,27 @@ def main() -> int:
 
     # 切到波形页并勾选一个通道
     w.tabs.setCurrentIndex(wave_idx)
+    # Make the test's target session explicit before synchronizing the UI list.
+    core._active_session = session
     w.wave_channel_list.blockSignals(False)
-    if w.wave_channel_list.count() == 0:
-        w._wave_sync_channels()
+    w._wave_sync_channels()
     qapp.processEvents()
+    channel_names = [w.wave_channel_list.item(i).text()
+                     for i in range(w.wave_channel_list.count())]
     ck("通道列表非空", w.wave_channel_list.count() >= 1,
-       str([w.wave_channel_list.item(i).text() for i in range(w.wave_channel_list.count())]))
+       f"active={w._active_session_name()} fields={w.wave.fields_for(session)} "
+       f"items={channel_names}")
 
-    first = w.wave_channel_list.item(0)
-    first.setSelected(True)
-    qapp.processEvents()
-    w._wave_flush(force=True)
-    qapp.processEvents()
+    first = w.wave_channel_list.item(0) if w.wave_channel_list.count() else None
+    if first is not None:
+        first.setSelected(True)
+        qapp.processEvents()
+        w._wave_flush(force=True)
+        qapp.processEvents()
     ck("勾选后生成曲线 series", len(w._wave_series) >= 1, str(list(w._wave_series)))
-    series = next(iter(w._wave_series.values()))
-    ck("曲线含数据点", series.count() >= 1, f"count={series.count()}")
+    series = next(iter(w._wave_series.values()), None)
+    ck("曲线含数据点", series is not None and series.count() >= 1,
+       f"count={series.count() if series else 0}")
 
     # 点数上限：设为允许的最小值 10 后重绘，曲线点数应被截到 10（原 12）
     w.wave_points.setValue(10)
