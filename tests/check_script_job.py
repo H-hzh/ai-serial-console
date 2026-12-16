@@ -400,13 +400,20 @@ def main() -> int:
     import atexit as _atexit
     from core.scripts import ScriptEngine as _ScriptEngine
 
-    before = _atexit._ncallbacks()      # 基线必须在 Worker 构造之前取
-    w = ProcessWorker(ROOT, timeout_ms=2000)
-    w.start()
-    w.shutdown()
-    w.shutdown()
-    after = _atexit._ncallbacks()
-    ck("shutdown 幂等并注销 atexit 回调", after == before, f"{before} -> {after}")
+    # _ncallbacks() is an internal registration counter and does not shrink
+    # when unregister() removes a callback. Verify the actual register/unregister
+    # lifecycle calls instead of relying on that implementation detail.
+    from unittest.mock import patch
+
+    with patch.object(_atexit, "register", wraps=_atexit.register) as register_cb, \
+            patch.object(_atexit, "unregister", wraps=_atexit.unregister) as unregister_cb:
+        w = ProcessWorker(ROOT, timeout_ms=2000)
+        w.start()
+        w.shutdown()
+        w.shutdown()
+        ck("shutdown 幂等并注销 atexit 回调",
+           register_cb.call_count == 1 and unregister_cb.call_count == 1,
+           f"register={register_cb.call_count} unregister={unregister_cb.call_count}")
     try:
         w.start()
         ck("关闭后不再启动 Worker", False, "start 未抛错")
@@ -415,12 +422,14 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as td:
         eng2 = _ScriptEngine(Path(td) / "life", isolation="process")
-        eng2.create("p", "def parse(raw):\n    return {'ok': 1}\n")
-        base = _atexit._ncallbacks()
-        for _ in range(5):
-            eng2.validate("p", [b"\x01"], 1)
-        ck("validate 多次不累积 atexit 回调",
-           _atexit._ncallbacks() == base, f"{base} -> {_atexit._ncallbacks()}")
+        eng2.create("p", "def parse(raw):\\n    return {'ok': 1}\\n")
+        with patch.object(_atexit, "register", wraps=_atexit.register) as register_cb, \
+                patch.object(_atexit, "unregister", wraps=_atexit.unregister) as unregister_cb:
+            for _ in range(5):
+                eng2.validate("p", [b"\\x01"], 1)
+            ck("validate 多次不累积 atexit 回调",
+               register_cb.call_count == 5 and unregister_cb.call_count == 5,
+               f"register={register_cb.call_count} unregister={unregister_cb.call_count}")
         eng2.activate("p")
         wpid = eng2.status()["worker"]["pid"]
         eng2.close()
