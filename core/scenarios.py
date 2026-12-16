@@ -1,238 +1,108 @@
-"""Scenario Runner: bounded, persisted, auditable command sequences.
-
-Scenario files are data only (JSON); they never execute Python or shell code.
-"""
+"""Bounded JSON Scenario Runner; never executes user-provided code."""
 from __future__ import annotations
-
-import json
-import os
-import re
-import threading
-import time
-import uuid
+import json, re, threading, time
 from pathlib import Path
 from typing import Any, Callable
 
-MAX_SCENARIOS = 200
-MAX_STEPS = 200
-MAX_STEP_DELAY_MS = 60_000
-MAX_RUN_TIMEOUT_MS = 30 * 60 * 1000
-NAME_RE = re.compile(r"^[\\w .()\\-]{1,64}$", re.UNICODE)
-
+_NAME = re.compile(r"^[\\w .()\\-]{1,64}$", re.UNICODE)
+MAX_STEPS, MAX_BYTES, MAX_DELAY_MS, MAX_RUN_MS = 100, 256*1024, 30000, 600000
 
 class ScenarioStore:
-    def __init__(self, root: str | Path) -> None:
-        self.root = Path(root)
-        self.root.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
-
-    @staticmethod
-    def validate_name(name: str) -> str:
-        value = str(name or "").strip()
-        if not NAME_RE.fullmatch(value) or value in {".", ".."}:
-            raise ValueError("场景名称仅允许字母、数字、中文、空格、点、括号、下划线和短横线，长度 1~64")
-        if value.startswith(".") or ".." in value or "/" in value or "\\\\" in value:
-            raise ValueError("非法场景名称")
-        return value
-
+    def __init__(self, root: Path):
+        self.root=Path(root); self.root.mkdir(parents=True, exist_ok=True); self._lock=threading.RLock()
     def _path(self, name: str) -> Path:
-        return self.root / (self.validate_name(name) + ".json")
-
+        name=str(name or "").strip()
+        if not _NAME.fullmatch(name) or name in {".",".."}: raise ValueError("场景名称无效")
+        return self.root/(name+".json")
     @staticmethod
-    def validate(payload: dict) -> dict:
-        if not isinstance(payload, dict):
-            raise ValueError("场景内容必须是 JSON 对象")
-        name = ScenarioStore.validate_name(payload.get("name", ""))
-        steps = payload.get("steps")
-        if not isinstance(steps, list) or not steps:
-            raise ValueError("steps 必须是非空数组")
-        if len(steps) > MAX_STEPS:
-            raise ValueError(f"单个场景最多 {MAX_STEPS} 步")
-        normalized = []
-        for index, raw in enumerate(steps):
-            if not isinstance(raw, dict):
-                raise ValueError(f"第 {index + 1} 步必须是对象")
-            kind = raw.get("type", "command")
-            if kind == "delay":
-                ms = raw.get("ms", 0)
-                if isinstance(ms, bool) or not isinstance(ms, int) or not 0 <= ms <= MAX_STEP_DELAY_MS:
-                    raise ValueError(f"第 {index + 1} 步 delay.ms 必须在 0~{MAX_STEP_DELAY_MS}")
-                normalized.append({"type": "delay", "ms": ms, "label": str(raw.get("label", ""))[:120]})
-            elif kind == "command":
-                command = str(raw.get("command", "")).strip()
-                args = raw.get("args", {})
-                expect = raw.get("expect", {})
-                if not command or len(command) > 128:
-                    raise ValueError(f"第 {index + 1} 步缺少有效 command")
-                if not isinstance(args, dict) or not isinstance(expect, dict):
-                    raise ValueError(f"第 {index + 1} 步 args/expect 必须是对象")
-                normalized.append({
-                    "type": "command", "command": command, "args": args,
-                    "expect": expect, "label": str(raw.get("label", ""))[:120],
-                })
-            else:
-                raise ValueError(f"第 {index + 1} 步 type 仅支持 command/delay")
-        timeout_ms = payload.get("timeout_ms", MAX_RUN_TIMEOUT_MS)
-        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or not 100 <= timeout_ms <= MAX_RUN_TIMEOUT_MS:
-            raise ValueError(f"timeout_ms 必须在 100~{MAX_RUN_TIMEOUT_MS}")
-        return {"version": 1, "name": name, "description": str(payload.get("description", ""))[:500],
-                "timeout_ms": timeout_ms, "steps": normalized}
-
-    def list(self) -> list[dict]:
+    def validate(data: dict) -> dict:
+        if not isinstance(data,dict): raise ValueError("scenario 必须是对象")
+        name=str(data.get("name","")).strip()
+        if not name or not _NAME.fullmatch(name) or name in {".",".."}: raise ValueError("场景名称无效")
+        steps=data.get("steps")
+        if not isinstance(steps,list) or not 1<=len(steps)<=MAX_STEPS: raise ValueError(f"steps 必须为 1~{MAX_STEPS} 项")
+        clean=[]
+        for i,s in enumerate(steps):
+            if not isinstance(s,dict): raise ValueError(f"步骤 {i+1} 必须是对象")
+            kind=s.get("type","command"); label=str(s.get("label",""))[:120]
+            if kind=="command":
+                command=str(s.get("command","")).strip(); args=s.get("args",{})
+                if not command or not isinstance(args,dict): raise ValueError(f"步骤 {i+1} command/args 无效")
+                clean.append({"type":kind,"command":command,"args":args,"label":label})
+            elif kind=="delay":
+                ms=int(s.get("ms",0))
+                if not 0<=ms<=MAX_DELAY_MS: raise ValueError("delay 超出 0~30000ms")
+                clean.append({"type":kind,"ms":ms,"label":label})
+            elif kind=="assert":
+                check=s.get("check"); path=s.get("path","")
+                if check not in ("truthy","equals","contains","exists") or not isinstance(path,str): raise ValueError(f"步骤 {i+1} 断言无效")
+                item={"type":kind,"check":check,"path":path,"label":label}
+                if "value" in s: item["value"]=s["value"]
+                clean.append(item)
+            else: raise ValueError(f"不支持步骤类型: {kind}")
+        return {"version":1,"name":name,"steps":clean}
+    def save(self,data:dict)->dict:
+        clean=self.validate(data); path=self._path(clean["name"]); raw=json.dumps(clean,ensure_ascii=False,indent=2)
+        if len(raw.encode("utf-8"))>MAX_BYTES: raise ValueError("场景文件超过 256KB")
         with self._lock:
-            rows = []
-            for path in sorted(self.root.glob("*.json")):
+            tmp=path.with_suffix(".json.tmp"); tmp.write_text(raw,encoding="utf-8"); tmp.replace(path)
+        return {"saved":clean["name"],"steps":len(clean["steps"]),"path":str(path)}
+    def get(self,name:str)->dict:
+        with self._lock: data=json.loads(self._path(name).read_text(encoding="utf-8"))
+        return self.validate(data)
+    def list(self)->list[dict]:
+        out=[]
+        with self._lock:
+            for p in sorted(self.root.glob("*.json")):
                 try:
-                    item = json.loads(path.read_text(encoding="utf-8"))
-                    rows.append({"name": path.stem, "description": str(item.get("description", "")),
-                                 "steps": len(item.get("steps", []))})
-                except (OSError, json.JSONDecodeError, AttributeError):
-                    rows.append({"name": path.stem, "error": "场景文件损坏"})
-            return rows
+                    d=json.loads(p.read_text(encoding="utf-8")); out.append({"name":d.get("name",p.stem),"steps":len(d.get("steps",[]))})
+                except (OSError,ValueError,TypeError): out.append({"name":p.stem,"steps":0,"invalid":True})
+        return out
+    def delete(self,name:str)->dict:
+        p=self._path(name)
+        with self._lock: p.unlink()
+        return {"deleted":p.stem}
 
-    def read(self, name: str) -> dict:
-        path = self._path(name)
-        with self._lock:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        return self.validate(payload)
-
-    def save(self, payload: dict) -> dict:
-        item = self.validate(payload)
-        path = self._path(item["name"])
-        encoded = json.dumps(item, ensure_ascii=False, indent=2)
-        with self._lock:
-            self.root.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(encoded, encoding="utf-8")
-            os.replace(tmp, path)
-        return {"saved": item["name"], "steps": len(item["steps"]), "path": str(path)}
-
-    def delete(self, name: str) -> dict:
-        path = self._path(name)
-        with self._lock:
-            if not path.exists():
-                raise FileNotFoundError(name)
-            path.unlink()
-        return {"deleted": path.stem}
-
+def _get_path(value:Any,path:str)->Any:
+    cur=value
+    for part in filter(None,path.split(".")):
+        if isinstance(cur,dict) and part in cur: cur=cur[part]
+        elif isinstance(cur,list) and part.isdigit() and int(part)<len(cur): cur=cur[int(part)]
+        else: raise KeyError(f"结果路径不存在: {path}")
+    return cur
 
 class ScenarioRunner:
-    """Executes safe CommandBus operations sequentially; one active run per App."""
-
-    def __init__(self, store: ScenarioStore, bus: Any,
-                 on_event: Callable[[dict], None] | None = None) -> None:
-        self.store = store
-        self.bus = bus
-        self.on_event = on_event or (lambda event: None)
-        self._lock = threading.RLock()
-        self._stop = threading.Event()
-        self._running = False
-        self._status: dict[str, Any] = {"running": False, "state": "idle"}
-
-    def status(self) -> dict:
-        with self._lock:
-            return dict(self._status)
-
-    def stop(self) -> dict:
-        with self._lock:
-            was = self._running
-            self._stop.set()
-        return {"stopping": was}
-
-    @staticmethod
-    def _subset(actual: Any, expected: Any) -> bool:
-        if isinstance(expected, dict):
-            return isinstance(actual, dict) and all(
-                key in actual and ScenarioRunner._subset(actual[key], value)
-                for key, value in expected.items())
-        if isinstance(expected, list):
-            return isinstance(actual, list) and len(actual) >= len(expected) and all(
-                ScenarioRunner._subset(actual[i], value) for i, value in enumerate(expected))
-        return actual == expected
-
-    def run(self, name: str, source: str = "scenario") -> dict:
-        scenario = self.store.read(name)
-        with self._lock:
-            if self._running:
-                raise RuntimeError("已有 Scenario Runner 任务正在执行")
-            self._running = True
-            self._stop.clear()
-            run_id = uuid.uuid4().hex[:12]
-            started = time.monotonic()
-            deadline = started + scenario["timeout_ms"] / 1000.0
-            self._status = {"running": True, "state": "running", "run_id": run_id,
-                            "name": scenario["name"], "step": 0,
-                            "total": len(scenario["steps"]), "started_at": time.time()}
-        results: list[dict] = []
-        failure: str | None = None
-        state = "passed"
+    def __init__(self,call:Callable[[str,dict],dict]):
+        self._call=call; self._lock=threading.Lock(); self._active=False; self._cancel=threading.Event()
+    def status(self)->dict: return {"running":self._active,"stop_requested":self._cancel.is_set()}
+    def stop(self)->dict:
+        self._cancel.set(); return {"stop_requested":True,"running":self._active}
+    def run(self,scenario:dict,timeout_ms:int=MAX_RUN_MS)->dict:
+        spec=ScenarioStore.validate(scenario); timeout_ms=max(1,min(int(timeout_ms),MAX_RUN_MS))
+        if not self._lock.acquire(False): raise RuntimeError("已有场景正在执行")
+        self._active=True; self._cancel.clear(); start=time.monotonic(); results=[]; last=None
         try:
-            for index, step in enumerate(scenario["steps"]):
-                if self._stop.is_set():
-                    state = "stopped"
-                    break
-                if time.monotonic() >= deadline:
-                    state, failure = "failed", "场景总超时"
-                    break
-                self._set_step(index + 1, len(scenario["steps"]))
-                t0 = time.monotonic()
-                row: dict[str, Any] = {"index": index, "label": step.get("label", ""),
-                                       "type": step["type"]}
+            for i,step in enumerate(spec["steps"]):
+                if self._cancel.is_set(): return {"ok":False,"cancelled":True,"completed":i,"total":len(spec["steps"]),"results":results}
+                if (time.monotonic()-start)*1000>timeout_ms: return {"ok":False,"timeout":True,"completed":i,"total":len(spec["steps"]),"results":results}
+                row={"index":i,"type":step["type"],"label":step.get("label","")}
                 try:
-                    if step["type"] == "delay":
-                        remaining = min(step["ms"] / 1000.0, max(0.0, deadline - time.monotonic()))
-                        if self._stop.wait(remaining) and step["ms"] / 1000.0 > remaining:
-                            state = "stopped"
-                        row.update(ok=not self._stop.is_set(), delay_ms=step["ms"])
+                    if step["type"]=="delay":
+                        if self._cancel.wait(step["ms"]/1000): raise InterruptedError("场景已停止")
+                        last={"delayed_ms":step["ms"]}
+                    elif step["type"]=="command":
+                        response=self._call(step["command"],step["args"])
+                        if not response.get("ok"): raise RuntimeError(response.get("error","命令失败"))
+                        last=response.get("result"); row.update(command=step["command"],result=last)
                     else:
-                        command = step["command"]
-                        if command.startswith("scenario."):
-                            raise PermissionError("场景不能递归调用 scenario.* 命令")
-                        spec = self.bus.get(command)
-                        if spec.risk == "dangerous":
-                            raise PermissionError(f"场景禁止调用危险命令: {command}")
-                        response = self.bus.call(command, step.get("args", {}), source=source,
-                                                  allow_dangerous=False)
-                        row["response"] = response
-                        expected = step.get("expect") or {}
-                        if not response.get("ok"):
-                            raise RuntimeError(response.get("error", "命令执行失败"))
-                        if "result" in expected and not self._subset(response.get("result"), expected["result"]):
-                            raise AssertionError("result 与 expect.result 不匹配")
-                        if "not_timeout" in expected and expected["not_timeout"]:
-                            result = response.get("result")
-                            if isinstance(result, dict) and result.get("timeout"):
-                                raise AssertionError("请求超时")
-                        if "equals" in expected and response.get("result") != expected["equals"]:
-                            raise AssertionError("result 与 expect.equals 不相等")
-                        row["ok"] = True
+                        actual=_get_path(last,step.get("path","")); check=step["check"]
+                        passed=(bool(actual) if check=="truthy" else actual==step.get("value") if check=="equals" else step.get("value") in actual if check=="contains" else actual is not None)
+                        row.update(check=check,actual=actual,passed=passed)
+                        if not passed: raise AssertionError("场景断言失败")
+                    row["ok"]=True
                 except Exception as exc:
-                    row.update(ok=False, error=f"{type(exc).__name__}: {exc}")
-                    state, failure = "failed", row["error"]
-                row["elapsed_ms"] = round((time.monotonic() - t0) * 1000, 2)
+                    row.update(ok=False,error=f"{type(exc).__name__}: {exc}"); results.append(row)
+                    return {"ok":False,"failed_step":i,"completed":i,"total":len(spec["steps"]),"results":results,"elapsed_ms":round((time.monotonic()-start)*1000,1)}
                 results.append(row)
-                self._emit({"type": "scenario", "event": "step", "run_id": run_id, **row})
-                if state != "passed":
-                    break
-        finally:
-            elapsed = round((time.monotonic() - started) * 1000, 2)
-            summary = {"run_id": run_id, "name": scenario["name"], "state": state,
-                       "passed": sum(1 for x in results if x.get("ok")),
-                       "failed": sum(1 for x in results if not x.get("ok")),
-                       "total": len(scenario["steps"]), "completed": len(results),
-                       "elapsed_ms": elapsed, "failure": failure, "results": results}
-            with self._lock:
-                self._running = False
-                self._status = {"running": False, "state": state, **summary}
-            self._emit({"type": "scenario", "event": "finished", **summary})
-        return summary
-
-    def _set_step(self, current: int, total: int) -> None:
-        with self._lock:
-            self._status.update(step=current, total=total)
-
-    def _emit(self, event: dict) -> None:
-        try:
-            self.on_event(event)
-        except Exception:
-            pass
+            return {"ok":True,"completed":len(results),"total":len(spec["steps"]),"results":results,"elapsed_ms":round((time.monotonic()-start)*1000,1)}
+        finally: self._active=False; self._lock.release()

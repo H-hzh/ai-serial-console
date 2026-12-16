@@ -24,6 +24,7 @@ from .net_mgr import NetManager, local_ipv4_addresses
 from .script_job import JobLimits
 from .scripts import ScriptEngine, check_loop_risk, safe_script_path
 from .serial_mgr import SerialManager
+from .scenarios import ScenarioStore, ScenarioRunner
 from .session import CODECS, Session
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -127,6 +128,8 @@ class App:
         self.bus = CommandBus(audit_log=AUDIT_LOG)
         self.events = EventBus()
         self.macros = MacroStore(MACRO_DIR)
+        self.scenarios = ScenarioStore(PROFILE_DIR / "scenarios")
+        self.scenario_runner = ScenarioRunner(self._scenario_call)
         self.settings: dict = self._load_json(SETTINGS_FILE, {}) or {}
         self.buffer_capacity = int(self.settings.get("buffer_capacity", 10000))
         self.sessions: dict[str, Session] = {}
@@ -548,6 +551,18 @@ class App:
         r(Command("profile.delete", "删除一条配置", "dangerous", self.cmd_profile_delete,
                   params={"name": {"type": "string", "desc": "配置名", "required": True}},
                   returns="{deleted}"))
+        r(Command("scenario.list", "列出已保存的自动化测试场景", "readonly", self.cmd_scenario_list, returns="scenarios: [{name, steps}]"))
+        r(Command("scenario.get", "读取一个自动化测试场景", "readonly", self.cmd_scenario_get, params={
+                      "name": {"type": "string", "required": True}}, returns="场景定义"))
+        r(Command("scenario.save", "校验并保存场景定义（JSON 步骤，不执行任意代码）", "write", self.cmd_scenario_save, params={
+                      "scenario": {"type": "object", "required": True}}, returns="{saved, steps, path}"))
+        r(Command("scenario.run", "顺序执行场景；仅允许非危险 CommandBus 命令，失败即停止", "write", self.cmd_scenario_run, params={
+                      "name": {"type": "string", "required": True},
+                      "timeout_ms": {"type": "integer", "default": 600000, "min": 1, "max": 600000}}, returns="{ok, completed, results}"))
+        r(Command("scenario.stop", "请求停止当前场景（在步骤边界或 delay 中生效）", "write", self.cmd_scenario_stop, returns="{stop_requested, running}"))
+        r(Command("scenario.status", "查看 Scenario Runner 执行状态", "readonly", self.cmd_scenario_status, returns="{running, stop_requested}"))
+        r(Command("scenario.delete", "删除已保存场景", "dangerous", self.cmd_scenario_delete, params={
+                      "name": {"type": "string", "required": True}}, returns="{deleted}"))
         r(Command("app.audit", "最近的命令审计日志，含调用来源（gui/ai/mcp）", "readonly", self.cmd_audit,
                   params={"limit": {"type": "integer", "desc": "条数", "default": 20}},
                   returns="audit: [{ts, source, name, args, ok}]"))
@@ -1685,6 +1700,36 @@ class App:
 
     def cmd_audit(self, limit: int = 20) -> list[dict]:
         return self.bus.audit(limit)
+
+    # ---------- Scenario Runner ----------
+    def _scenario_call(self, command: str, args: dict) -> dict:
+        if command.startswith("scenario."):
+            return {"ok": False, "error": "场景内禁止递归调用 Scenario Runner"}
+        spec = self.bus.get(command)
+        if spec.risk == "dangerous":
+            return {"ok": False, "error": f"场景禁止调用危险命令: {command}"}
+        return self.bus.call(command, args, source="scenario", allow_dangerous=False)
+
+    def cmd_scenario_list(self) -> list[dict]:
+        return self.scenarios.list()
+
+    def cmd_scenario_get(self, name: str) -> dict:
+        return self.scenarios.get(name)
+
+    def cmd_scenario_save(self, scenario: dict) -> dict:
+        return self.scenarios.save(scenario)
+
+    def cmd_scenario_run(self, name: str, timeout_ms: int = 600000) -> dict:
+        return self.scenario_runner.run(self.scenarios.get(name), timeout_ms)
+
+    def cmd_scenario_stop(self) -> dict:
+        return self.scenario_runner.stop()
+
+    def cmd_scenario_status(self) -> dict:
+        return self.scenario_runner.status()
+
+    def cmd_scenario_delete(self, name: str) -> dict:
+        return self.scenarios.delete(name)
 
     # ---------- 内部 ----------
     def _encode(self, data: str, encoding: str, eol: str) -> bytes:
