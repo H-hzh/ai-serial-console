@@ -153,11 +153,15 @@ def main() -> int:
     app4 = App()
     srv4, base4 = start(app4)
     try:
-        code, out = request(base4, "/call", "POST",
-                            {"command": "app.status", "pad": "x" * (1024 * 1024 + 100)})
+        port = srv4.server_port
+        # Send only the oversized Content-Length header. The server is required
+        # to reject it before reading a body, so sending 1MB can race its close
+        # and cause a client-side BrokenPipeError rather than testing HTTP 413.
+        code, out = raw_request(port, "POST", "/call", headers={
+            "Content-Length": str(rpc_server.MAX_BODY + 1)
+        })
         ck("超大请求体返回 413", code == 413, str(code))
 
-        port = srv4.server_port
         code, out = raw_request(port, "POST", "/call", b'{"command":"app.status"}',
                                 {"Content-Length": "-1"})
         ck("负数 Content-Length 返回 400", code == 400, str((code, out))[:120])
