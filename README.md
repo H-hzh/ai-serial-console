@@ -486,7 +486,7 @@ core/script_process.py 宿主侧 Worker 代理（JSONL IPC / 超时 / 重建上�
 core/script_worker.py  子进程入口（用户代码唯一执行点）
 core/net_mgr.py    TCP 客户端 / TCP 服务端 / UDP，与串口同样的 open/write/status 契约
 core/macros.py     扩展命令集存储（profiles/commands/*.json）
-core/app.py        装配层 + 69 条命令实现
+core/app.py        装配层 + 77 条命令实现
 agent/llm.py       OpenAI 兼容 tool calling 循环
 agent/prompt.py    系统提示词（约束"先观察再写脚本"）
 agent/tools.py     命令表 → LLM tools schema

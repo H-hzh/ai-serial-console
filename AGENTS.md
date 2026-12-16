@@ -22,7 +22,7 @@
 ```bash
 cd <本仓库根目录>
 python runsd.py --serve        # 无界面常驻，给 Agent 用
-python tools/rpc.py health     # 确认活着，返回 69 条命令
+python tools/rpc.py health     # 确认活着，返回 77 条命令
 ```
 
 安全默认值：**只绑 127.0.0.1、无 token（兼容本机脚本）、危险操作默认禁用**。
@@ -525,7 +525,7 @@ core/script_process.py 宿主侧 Worker 代理（JSONL IPC / 超时 / 重建上�
 core/script_worker.py  子进程入口（用户代码唯一执行点）
 core/net_mgr.py       TCP 客户端 / TCP 服务端 / UDP，与串口同样的 open/write/status 契约
 core/macros.py        扩展命令集存储（profiles/commands/*.json）
-core/app.py           装配层 + 69 条命令的实现 ← 加新命令改这里
+core/app.py           装配层 + 77 条命令的实现 ← 加新命令改这里
 agent/llm.py          内置 AI 的 tool calling 循环
 agent/prompt.py       系统提示词（约束"先观察再写脚本"）
 agent/tools.py        命令表 → OpenAI tools schema

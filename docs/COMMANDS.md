@@ -15,7 +15,7 @@ curl -s -X POST http://127.0.0.1:8766/call -H "Content-Type: application/json" \
 
 ---
 
-## 只读命令（30 条）
+## 只读命令（34 条）
 
 ### `app.audit`
 
@@ -240,6 +240,14 @@ _无参数_
 
 返回：{open, params, rx_bytes, tx_bytes}
 
+### `profile.list`
+
+列出一键切换用的会话配置
+
+_无参数_
+
+返回：profiles: [{name, kind, target, script, macro_set}]
+
 ### `protocol.analyze`
 
 分析最近捕获帧：公共帧头/帧尾、字节分布、长度字段、校验候选与协议特征；只读启发式分析
@@ -250,21 +258,13 @@ _无参数_
 
 返回：{count, signatures, length_fields, checksum_candidates, byte_positions, examples}
 
-### `profile.list`
-
-列出一键切换用的会话配置
-
-_无参数_
-
-返回：profiles: [{name, kind, target, script, macro_set}]
-
 ### `scenario.get`
 
 读取一个自动化测试场景
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `name` | string | 是 | `""` | 场景名称 |
+| `name` | string | 是 | `""` |  |
 
 返回：场景定义
 
@@ -340,7 +340,7 @@ _无参数_
 
 返回：sessions: [{name, open, kind, codec, script, frames}]
 
-## 写入命令（32 条）
+## 写入命令（34 条）
 
 ### `calib.export`
 
@@ -609,14 +609,13 @@ _无参数_
 
 返回：{sent, frames:[...], frame_count, unmatched_frames, timeout, seq_start, seq_end, elapsed_ms}
 
-
 ### `scenario.save`
 
 校验并保存场景定义（JSON 步骤，不执行任意代码）
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `scenario` | object | 是 |  | 场景定义对象 |
+| `scenario` | object | 是 | `""` |  |
 
 返回：{saved, steps, path}
 
@@ -724,7 +723,7 @@ _无参数_
 
 返回：{stopped: true}
 
-## 危险命令（7 条）
+## 危险命令（9 条）
 
 ### `frames.clear`
 
@@ -770,26 +769,26 @@ _无参数_
 
 返回：{deleted}
 
-### `scenario.run`
-
-顺序执行场景；仅允许非危险 CommandBus 命令，失败即停止
-
-| 参数 | 类型 | 必填 | 默认 | 说明 |
-|---|---|---|---|---|
-| `name` | string | 是 | `""` | 场景名称 |
-| `timeout_ms` | integer |  | `600000` | 总执行超时，1~600000ms |
-
-返回：{ok, completed, results}
-
 ### `scenario.delete`
 
 删除已保存场景
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
-| `name` | string | 是 | `""` | 场景名称 |
+| `name` | string | 是 | `""` |  |
 
 返回：{deleted}
+
+### `scenario.run`
+
+执行可能向真实设备发送数据的自动化场景；必须显式授权，失败即停止
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `name` | string | 是 | `""` |  |
+| `timeout_ms` | integer |  | `600000` |  |
+
+返回：{ok, completed, results}
 
 ### `script.delete`
 
