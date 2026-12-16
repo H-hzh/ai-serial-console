@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from agent.llm import AgentLoop, LLMConfig
 from core.waveform import WaveformStore
 from ui.scenario_page import ScenarioPage
+from ui.protocol_analyzer_page import ProtocolAnalyzerPage
 
 BAUDS = ["9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600"]
 # 波形通道配色（深浅主题通用，按主题微调对比度）
@@ -561,7 +562,7 @@ class MainWindow(QMainWindow):
 
     def _sync_nav_from_tabs(self, index: int) -> None:
         """直接点中间标签页时，同步左侧导航高亮。"""
-        name = {0: "工作台", 1: "命令集", 2: "协议解析"}.get(index)
+        name = {0: "工作台", 1: "命令集", 2: "协议解析", 3: "场景编排"}.get(index)
         if name:
             self._check_nav(name)
 
@@ -1019,6 +1020,7 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_rx_page(), "实时终端")
         self.tabs.addTab(self._build_macro_page(), "扩展命令")
+        self.tabs.addTab(ProtocolAnalyzerPage(self.app, self.tabs), "协议解析")
         self.tabs.addTab(ScenarioPage(self.app, self.tabs), "场景编排")
         self.tabs.addTab(self._build_wave_page(), "实时波形")
         lay.addWidget(self.tabs, 1)
