@@ -149,6 +149,10 @@ class App:
         self._loop_cfg: dict | None = None
         self._loop_round = 0
         self._loop_last_error: str | None = None
+        # 场景生命周期：记录由场景启动的后台任务 owner token，结束按 owner 回收，
+        # 不误停用户手动启动的 timer / macro loop。
+        self._scenario_owner: str | None = None
+        self._scenario_owned: dict[str, set[str]] = {}
         self.started_at = time.time()
         self._closed = False
         self.close_warnings: list[str] = []   # close() 时未能退出的线程名，供诊断
@@ -571,6 +575,8 @@ class App:
                       "name": {"type": "string", "required": True}}, returns="场景定义"))
         r(Command("scenario.save", "校验并保存场景定义（JSON 步骤，不执行任意代码）", "write", self.cmd_scenario_save, params={
                       "scenario": {"type": "object", "required": True}}, returns="{saved, steps, path}"))
+        r(Command("scenario.validate", "执行前静态预检场景（命令存在/参数 schema/能力/结构上限），不执行不落盘", "readonly", self.cmd_scenario_validate, params={
+                      "scenario": {"type": "object", "required": True}}, returns="{ok, errors, warnings, stats}"))
         r(Command("scenario.run", "执行可能向真实设备发送数据的自动化场景；必须显式授权，失败即停止", "dangerous", self.cmd_scenario_run, params={
                       "name": {"type": "string", "required": True},
                       "timeout_ms": {"type": "integer", "default": 600000, "min": 1, "max": 600000}}, returns="{ok, completed, results}"))
@@ -1752,13 +1758,38 @@ class App:
         return self.bus.audit(limit)
 
     # ---------- Scenario Runner ----------
+    def _scenario_command_capability(self, name: str) -> str:
+        try:
+            return self.bus.get(name).capability
+        except KeyError:
+            return ""
+
+    def _scenario_preflight(self, scenario: dict) -> dict:
+        """执行前静态预检，绝不触发真实 handler。"""
+        from .scenarios import preflight
+        return preflight(
+            scenario,
+            self.bus.has,
+            lambda name, args: self.bus.check_args(name, args),
+            self._scenario_command_capability,
+        )
+
     def _scenario_call(self, command: str, args: dict) -> dict:
         if command.startswith("scenario."):
             return {"ok": False, "error": "场景内禁止递归调用 Scenario Runner"}
         spec = self.bus.get(command)
-        if spec.risk == "dangerous":
-            return {"ok": False, "error": f"场景禁止调用危险命令: {command}"}
-        return self.bus.call(command, args, source="scenario", allow_dangerous=False)
+        if spec.capability in ("persistent", "destructive"):
+            # background 命令允许场景启动，但要登记 owner 以便结束回收；
+            # 其余 persistent/destructive 仍禁止。
+            from .scenarios import BACKGROUND_CMDS
+            if command not in BACKGROUND_CMDS:
+                return {"ok": False,
+                        "error": f"场景禁止调用 {spec.capability} 能力命令: {command}"}
+        result = self.bus.call(command, args, source="scenario", allow_dangerous=False)
+        owner = self._scenario_owner
+        if result.get("ok") and owner and command in ("timer.start", "macro.loop_start"):
+            self._scenario_owned.setdefault(owner, set()).add(command)
+        return result
 
     def cmd_scenario_list(self) -> list[dict]:
         return self.scenarios.list()
@@ -1769,8 +1800,39 @@ class App:
     def cmd_scenario_save(self, scenario: dict) -> dict:
         return self.scenarios.save(scenario)
 
+    def cmd_scenario_validate(self, scenario: dict) -> dict:
+        """纯静态预检一份场景定义（不落盘、不执行）。"""
+        return self._scenario_preflight(scenario)
+
+    def _reclaim_scenario_tasks(self, owner: str) -> None:
+        """场景结束（成功/失败/停止/超时）时只回收该 owner 启动的后台任务。"""
+        owned = self._scenario_owned.pop(owner, set())
+        stopped = []
+        if "timer.start" in owned and self._timer_cfg is not None:
+            self.cmd_timer_stop()
+            stopped.append("timer")
+        if "macro.loop_start" in owned and self._loop_cfg is not None:
+            self.cmd_macro_loop_stop()
+            stopped.append("macro_loop")
+        if stopped:
+            self.events.publish({"type": "scenario_reclaim", "owner": owner,
+                                 "stopped": stopped})
+
     def cmd_scenario_run(self, name: str, timeout_ms: int = 600000) -> dict:
-        return self.scenario_runner.run(self.scenarios.get(name), timeout_ms)
+        spec = self.scenarios.get(name)
+        report = self._scenario_preflight(spec)
+        if not report["ok"]:
+            return {"ok": False, "error": "场景预检未通过", "preflight": report}
+        owner = f"{time.time_ns()}-{threading.get_ident()}"
+        previous_owner = self._scenario_owner
+        self._scenario_owner = owner
+        self._scenario_owned[owner] = set()
+        try:
+            return self.scenario_runner.run(spec, timeout_ms)
+        finally:
+            # 无论成功/失败/停止/超时/异常，都按 owner 回收后台任务并恢复现场。
+            self._reclaim_scenario_tasks(owner)
+            self._scenario_owner = previous_owner
 
     def cmd_scenario_stop(self) -> dict:
         return self.scenario_runner.stop()

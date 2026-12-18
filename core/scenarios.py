@@ -63,6 +63,75 @@ class ScenarioStore:
         with self._lock: p.unlink()
         return {"deleted":p.stem}
 
+BACKGROUND_CMDS = frozenset({"timer.start", "macro.loop_start", "macro.run"})
+FORBIDDEN_CAPS = frozenset({"persistent", "destructive"})
+
+
+def preflight(spec: dict, command_exists, check_args, capability_of) -> dict:
+    """纯静态预检：只查命令存在性、参数 schema、能力、结构上限。
+
+    绝不调用真实 handler——三个回调都是只读查询：
+      command_exists(name) -> bool
+      check_args(name, args) -> dict（校验后参数，或抛异常）
+      capability_of(name) -> str
+    返回 {ok, errors, warnings, stats}；errors 非空则禁止执行。
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    clean = ScenarioStore.validate(spec)          # 结构校验（步数/延时/断言类型）
+    commands: list[str] = []
+    background: list[str] = []
+    total_delay_ms = 0
+    data_bytes = 0
+    for i, step in enumerate(clean["steps"], 1):
+        if step["type"] == "delay":
+            total_delay_ms += step["ms"]
+            continue
+        if step["type"] == "assert":
+            if not step.get("path", ""):
+                errors.append(f"步骤 {i}: assert 缺少 path")
+            continue
+        name = step["command"]
+        commands.append(name)
+        if not command_exists(name):
+            errors.append(f"步骤 {i}: 未知命令 {name}")
+            continue
+        try:
+            checked = check_args(name, step["args"])
+        except Exception as exc:  # noqa: BLE001 - 转成预检错误
+            errors.append(f"步骤 {i}: 命令 {name} 参数无效: {exc}")
+            continue
+        cap = capability_of(name)
+        # 后台任务类命令允许场景启动（结束按 owner 回收），其余 persistent /
+        # destructive 命令拒绝。macro.run 是同步跑完的，也归入可允许的后台类。
+        if cap in FORBIDDEN_CAPS and name not in BACKGROUND_CMDS:
+            errors.append(f"步骤 {i}: 命令 {name} 属于 {cap} 能力，场景禁止调用")
+        if name in BACKGROUND_CMDS:
+            background.append(name)
+            warnings.append(f"步骤 {i}: {name} 会启动后台任务，场景结束将自动回收")
+        # 粗略统计发送数据量：data 字段（hex/文本）按字符计
+        for key in ("data", "payload", "code"):
+            val = checked.get(key)
+            if isinstance(val, str):
+                data_bytes += len(val)
+    if total_delay_ms > MAX_RUN_MS:
+        errors.append(f"总延时 {total_delay_ms}ms 超过单次运行上限 {MAX_RUN_MS}ms")
+    if data_bytes > MAX_BYTES:
+        errors.append(f"场景发送数据总量超过 {MAX_BYTES} 字节上限")
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "stats": {
+            "steps": len(clean["steps"]),
+            "commands": commands,
+            "background_tasks": background,
+            "total_delay_ms": total_delay_ms,
+            "data_bytes": data_bytes,
+        },
+    }
+
+
 def _get_path(value:Any,path:str)->Any:
     cur=value
     for part in filter(None,path.split(".")):
@@ -93,7 +162,7 @@ class ScenarioRunner:
     def status(self)->dict: return {"running":self._active,"stop_requested":self._cancel.is_set()}
     def stop(self)->dict:
         self._cancel.set(); return {"stop_requested":True,"running":self._active}
-    def run(self,scenario:dict,timeout_ms:int=MAX_RUN_MS)->dict:
+    def run(self,scenario:dict,timeout_ms:int=MAX_RUN_MS,on_finish=None)->dict:
         spec=ScenarioStore.validate(scenario); timeout_ms=max(1,min(int(timeout_ms),MAX_RUN_MS))
         if not self._lock.acquire(False): raise RuntimeError("已有场景正在执行")
         self._active=True; self._cancel.clear(); start=time.monotonic(); results=[]; last=None
@@ -131,4 +200,9 @@ class ScenarioRunner:
                     return {"ok":False,"cancelled":True,"completed":i+1,
                             "total":len(spec["steps"]),"results":results,"elapsed_ms":elapsed()}
             return {"ok":True,"completed":len(results),"total":len(spec["steps"]),"results":results,"elapsed_ms":elapsed()}
-        finally: self._active=False; self._lock.release()
+        finally:
+            self._active=False
+            if on_finish is not None:
+                try: on_finish()
+                except Exception: pass  # 回收失败不能吞掉场景结果
+            self._lock.release()

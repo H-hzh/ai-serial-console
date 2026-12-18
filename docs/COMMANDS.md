@@ -1,6 +1,6 @@
 # 命令参考（自动生成，勿手改）
 
-共 **77** 条命令。本文件由 `python tools/gen_docs.py` 从 `core/app.py` 的命令表生成，
+共 **78** 条命令。本文件由 `python tools/gen_docs.py` 从 `core/app.py` 的命令表生成，
 改动命令后请重新生成本文件。
 
 调用方式（任选其一，能力完全一致）：
@@ -23,7 +23,7 @@ curl -s -X POST http://127.0.0.1:8766/call -H "Content-Type: application/json" \
 
 ---
 
-## 只读命令（34 条）
+## 只读命令（35 条）
 
 ### `app.audit`
 
@@ -347,6 +347,18 @@ _无参数_
 _无参数_
 
 返回：{running, stop_requested}
+
+### `scenario.validate`
+
+执行前静态预检场景（命令存在/参数 schema/能力/结构上限），不执行不落盘
+
+- 操作能力：只读查询
+
+| 参数 | 类型 | 必填 | 默认 | 说明 |
+|---|---|---|---|---|
+| `scenario` | object | 是 | `""` |  |
+
+返回：{ok, errors, warnings, stats}
 
 ### `script.list`
 

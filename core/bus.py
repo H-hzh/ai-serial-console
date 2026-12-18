@@ -191,6 +191,14 @@ class CommandBus:
             raise KeyError(f"未知命令: {name}，可用命令 {sorted(self._commands)}")
         return cmd
 
+    def has(self, name: str) -> bool:
+        return name in self._commands
+
+    def check_args(self, name: str, args: dict | None = None) -> dict:
+        """只做参数校验、不执行 handler——供场景预检等静态分析使用。"""
+        cmd = self.get(name)
+        return self._coerce_args(cmd, dict(args or {}))
+
     def names(self) -> list[str]:
         return sorted(self._commands)
 
