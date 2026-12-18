@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import threading
 import time
 from collections import deque
@@ -34,13 +35,43 @@ _AUDIT_SECRET_HINTS = ("token", "password", "passwd", "secret", "credential",
                        "apikey", "authorization")
 _AUDIT_MASK = "***"
 
+# 值级兜底：凭据塞进普通键（如 data / message / code）时也能拦住。
+# 只匹配带明确身份前缀的密钥形状，**不做**泛化的长串/base64 检测——
+# 那是串口工具的核心正常数据（HEX 帧、编码后载荷），误伤会让审计失去意义。
+_SECRET_VALUE_PATTERNS = [
+    re.compile(r"\b(?:sk|sk-proj)-[A-Za-z0-9_-]{16,}\b"),      # OpenAI / 兼容 API key
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),            # GitHub token
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),          # Slack token
+    re.compile(r"\bAKIA[A-Z0-9]{16}\b"),                      # AWS access key id
+    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", re.I),   # Authorization: Bearer xxx
+]
+# 内联赋值：api_key=xxx / "password": "xxx" 等，键命中敏感词就打掉右侧值。
+_INLINE_SECRET = re.compile(
+    r"(?i)\b(token|password|passwd|secret|api[_-]?key|authorization)\b"
+    r"\s*[:=]\s*['\"]?([^\s'\",;}]{4,})"
+)
+
+
+def _scrub_string(text: str) -> str:
+    out = text
+    for pat in _SECRET_VALUE_PATTERNS:
+        try:
+            out = pat.sub(_AUDIT_MASK, out)
+        except re.error:  # pragma: no cover - 常量正则不会出错，防御性兜底
+            pass
+    return _INLINE_SECRET.sub(lambda m: f"{m.group(1)}={_AUDIT_MASK}", out)
+
 
 def _scrub_args(args: dict) -> dict:
-    """脱敏审计参数：键名含敏感词的值打码，递归处理嵌套 dict/list。"""
+    """脱敏审计参数：键名含敏感词的值打码，值里的凭据形状做正则兜底，递归处理。"""
     out: dict[str, Any] = {}
     for key, value in args.items():
         k = str(key).lower().replace("-", "").replace("_", "")
-        out[key] = _AUDIT_MASK if any(h in k for h in _AUDIT_SECRET_HINTS) else _scrub_value(value)
+        if any(h in k for h in _AUDIT_SECRET_HINTS):
+            out[key] = _AUDIT_MASK
+        else:
+            out[key] = _scrub_value(value)
     return out
 
 
@@ -49,6 +80,8 @@ def _scrub_value(value: Any) -> Any:
         return _scrub_args(value)
     if isinstance(value, (list, tuple)):
         return [_scrub_value(v) for v in value]
+    if isinstance(value, str):
+        return _scrub_string(value)
     return value
 
 

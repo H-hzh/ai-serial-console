@@ -274,6 +274,21 @@ class _ThreadExecutor:
         html = self._call(self._ns["render_html"], fields, timeout_s)
         return str(html) if html else None
 
+    def frame(self, raw: bytes, timeout_s: float) -> dict:
+        """一次调用完成 parse+render+render_html，与 process 模式返回同构。
+
+        thread 回退模式下三步都在本地线程，本身没有跨进程开销；提供同构接口
+        只为让 ScriptEngine.process_frame 对两种模式走同一条代码路径。
+        """
+        fields = self.parse(raw, timeout_s)
+        if fields is not None and not isinstance(fields, dict):
+            fields = {"value": fields}
+        text = None
+        if fields is not None and self.caps.get("render"):
+            text = self.render(fields, raw, timeout_s)
+        html = self.render_html(fields, timeout_s) if fields is not None else None
+        return {"fields": fields, "text": text, "html": html}
+
     def rebuild(self, load_timeout_s: float = LOAD_TIMEOUT_S) -> dict:
         self._worker = _ScriptWorker()
         return self.load(self._code, load_timeout_s)
@@ -335,6 +350,10 @@ class _ProcessExecutor:
     def render_html(self, fields: dict, timeout_s: float) -> str | None:
         html = self._w.call("RENDER_HTML", fields=fields, timeout_s=timeout_s)
         return str(html) if html else None
+
+    def frame(self, raw: bytes, timeout_s: float) -> dict:
+        """一次 IPC 完成 parse+render+render_html，把每帧三次往返降为一次。"""
+        return self._w.call("FRAME", raw=raw.hex(), timeout_s=timeout_s)
 
     def rebuild(self, load_timeout_s: float = LOAD_TIMEOUT_S) -> dict:
         # 重启进程 + 重新 LOAD，顺带清掉模块级脏状态。
@@ -527,6 +546,43 @@ class ScriptEngine:
             self.errors += 1
             self.last_error = f"{type(exc).__name__}: {exc}"
             return {"__error__": self.last_error}
+
+    def process_frame(self, raw: bytes) -> dict:
+        """一次调用拿到 {fields, text, html}，供采集热路径使用。
+
+        相比分别调 parse_frame + render + render_html（每次一跨进程），这里
+        走 Worker 的 FRAME 命令只跨一次进程。失败语义与 parse_frame 对齐：
+        超时/故障返回带 __error__ 的 fields，text/html 退回本地推导，绝不抛异常打断收帧。
+        """
+        with self._lock:
+            if self._active_name is None or self._executor is None:
+                return {"fields": None, "text": None, "html": None}
+        try:
+            result = self._call_guarded("frame", raw)
+            self.frames_parsed += 1
+            self._timeouts = 0
+            fields = result.get("fields") if isinstance(result, dict) else result
+            if fields is not None and not isinstance(fields, dict):
+                fields = {"value": fields}
+            text = result.get("text") if isinstance(result, dict) else None
+            html = result.get("html") if isinstance(result, dict) else None
+            if fields is None:
+                text = None
+                html = None
+            elif text is None and not self._caps.get("render"):
+                # 脚本没定义 render：与 render() 的本地兜底保持一致
+                text = "  ".join(f"{k}={v}" for k, v in fields.items())
+            return {"fields": fields, "text": text, "html": html}
+        except (ScriptTimedOut, WorkerTimeout):
+            return {"fields": {"__error__": self.last_error or "脚本执行超时"},
+                    "text": None, "html": None}
+        except WorkerFault as exc:
+            return {"fields": {"__error__": f"脚本 Worker 故障: {exc}"},
+                    "text": None, "html": None}
+        except Exception as exc:  # noqa: BLE001 - 脚本异常不允许打断收帧
+            self.errors += 1
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            return {"fields": {"__error__": self.last_error}, "text": None, "html": None}
 
     def render(self, fields: dict | None, raw: bytes) -> str:
         if fields is None:

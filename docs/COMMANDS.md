@@ -802,13 +802,14 @@ _无参数_
 
 ### `session.close`
 
-关闭会话连接（不删会话）
+关闭会话连接；delete=true 时释放脚本进程并删除会话（可同名重建）
 
 | 参数 | 类型 | 必填 | 默认 | 说明 |
 |---|---|---|---|---|
 | `name` | string |  | `""` | 会话名，空则当前会话 |
+| `delete` | bool |  | `False` | 是否删除会话并释放其脚本 Worker（默认只断连接） |
 
-返回：{closed}
+返回：{closed, deleted, actions, active?}
 
 ---
 

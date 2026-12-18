@@ -93,13 +93,22 @@ def _length_candidates(frames: list[bytes], prefix_len: int) -> list[dict]:
                     int.from_bytes(f[offset:offset + width], endian)
                     for f in frames if len(f) >= offset + width
                 }
-                # 多数样本一致即可；少量截断/异类帧不应让整个候选消失
-                if ratio >= 0.8 and len(values) > 1:
+                # 多数样本一致即可；少量截断/异类帧不应让整个候选消失。
+                # 但置信度必须考虑样本量与长度值的多样性：2 帧恰好算出同一 bias
+                # 会得到 100% 匹配，纯属巧合，不能标成 high。
+                kinds = len(values)
+                if ratio >= 0.8 and kinds > 1:
+                    if usable >= 5 and kinds >= 3 and ratio >= 0.95:
+                        confidence = "high"
+                    elif usable >= 3 and kinds >= 2:
+                        confidence = "medium"
+                    else:
+                        confidence = "low"   # 样本太少或长度值种类不足
                     out.append({"offset": offset, "width": width, "byte_order": endian,
                                 "length_bias": bias, "matches": matches,
                                 "samples": usable, "ratio": round(ratio, 3),
-                                "outliers": usable - matches,
-                                "confidence": "high" if ratio >= 0.95 else "medium"})
+                                "value_kinds": kinds, "outliers": usable - matches,
+                                "confidence": confidence})
     return sorted(out, key=lambda x: (-x["ratio"], x["offset"], x["width"]))
 
 
@@ -112,7 +121,9 @@ def _frame_format(prefix_hex: str, tail_hex: str,
         best = lengths[0]
         length = {"offset": best["offset"], "width": best["width"],
                   "bias": best["length_bias"], "matches": best["matches"],
-                  "samples": best["samples"], "ratio": best["ratio"]}
+                  "samples": best["samples"], "ratio": best["ratio"],
+                  "value_kinds": best.get("value_kinds"),
+                  "confidence": best.get("confidence")}
     if checksums:
         best = checksums[0]
         checksum = {"algorithm": best["algorithm"], "width": best["width"],

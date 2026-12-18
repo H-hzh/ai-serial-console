@@ -105,7 +105,11 @@ class ScenarioRunner:
                 row={"index":i,"type":step["type"],"label":step.get("label","")}
                 try:
                     if step["type"]=="delay":
-                        if self._cancel.wait(step["ms"]/1000): raise InterruptedError("场景已停止")
+                        # stop 立即打断等待（不等满 ms），且算「已取消」而非「步骤失败」。
+                        if self._cancel.wait(step["ms"]/1000):
+                            results.append(row)
+                            return {"ok":False,"cancelled":True,"completed":i,
+                                    "total":len(spec["steps"]),"results":results,"elapsed_ms":elapsed()}
                         last={"delayed_ms":step["ms"]}
                     elif step["type"]=="command":
                         response=self._call(step["command"],step["args"])
@@ -121,5 +125,10 @@ class ScenarioRunner:
                     row.update(ok=False,error=f"{type(exc).__name__}: {exc}"); results.append(row)
                     return {"ok":False,"failed_step":i,"completed":i,"total":len(spec["steps"]),"results":results,"elapsed_ms":elapsed()}
                 results.append(row)
+                # 命令/断言期间若收到 stop（软停止无法打断已发出的命令），
+                # 命令会正常执行完，但这里立刻收尾，不再进入下一步。
+                if self._cancel.is_set():
+                    return {"ok":False,"cancelled":True,"completed":i+1,
+                            "total":len(spec["steps"]),"results":results,"elapsed_ms":elapsed()}
             return {"ok":True,"completed":len(results),"total":len(spec["steps"]),"results":results,"elapsed_ms":elapsed()}
         finally: self._active=False; self._lock.release()

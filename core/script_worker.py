@@ -117,6 +117,38 @@ def main() -> int:
                 else:
                     html = namespace["render_html"](req.get("fields"))
                     value = str(html) if html else None
+            elif cmd == "FRAME":
+                # 一次 IPC 完成 parse → render → render_html，避免每帧三次跨进程往返。
+                # 各步骤独立容错：render 失败不影响 fields，html 失败不影响 text，
+                # 与宿主侧分别调用三条命令的行为保持一致。
+                if not caps.get("parse"):
+                    raise ValueError("尚未 LOAD 带 parse(raw) 的脚本")
+                import inspect
+                raw = bytes.fromhex(req["raw"])
+                fields = namespace["parse"](raw)
+                if fields is not None and not isinstance(fields, dict):
+                    fields = {"value": fields}
+                text = None
+                if fields is not None and caps.get("render"):
+                    fn = namespace["render"]
+                    try:
+                        positional = [p for p in inspect.signature(fn).parameters.values()
+                                      if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+                        two_args = len(positional) >= 2
+                    except (TypeError, ValueError):
+                        two_args = False
+                    try:
+                        text = str(fn(fields, raw) if two_args else fn(fields))
+                    except BaseException:  # noqa: BLE001 - render 失败退回文本，不丢帧
+                        text = None
+                html = None
+                if fields is not None and caps.get("render_html"):
+                    try:
+                        rendered = namespace["render_html"](fields)
+                        html = str(rendered) if rendered else None
+                    except BaseException:  # noqa: BLE001 - 富文本失败不影响主流程
+                        html = None
+                value = {"fields": fields, "text": text, "html": html}
             elif cmd == "SHUTDOWN":
                 _reply({"id": rid, "cmd": cmd, "ok": True, "value": {"bye": True}})
                 return 0

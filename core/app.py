@@ -44,6 +44,7 @@ MODBUS_FILE = PROFILE_DIR / "modbus_map.json"
 EXPORT_DIR = ROOT / "exports"
 
 CHECKSUM_ALGOS = ["crc16_modbus", "crc16_ccitt", "crc8", "lrc", "sum8", "sum16", "xor8"]
+MAX_SESSIONS = 32    # 会话数上限：每个会话持一组脚本 Worker/Job 句柄，防止无界累积
 
 
 def _checksum(algo: str, data: bytes) -> int:
@@ -236,7 +237,9 @@ class App:
         sess = self.sessions.get(session_name)
         if sess is None:
             return
-        fields = sess.scripts.parse_frame(raw)
+        # 一次 IPC 拿到解析字段与渲染结果（旧实现是 parse+render+render_html 三次往返）。
+        rendered = sess.scripts.process_frame(raw)
+        fields = rendered["fields"]
         if not src and sess.serial.is_open:
             src = f"serial:{sess.serial.params.get('port', '')}"
         frame = Frame(seq=sess.buffer.next_seq(),
@@ -246,12 +249,16 @@ class App:
             frame.note = "脚本解析异常"
         self._annotate_modbus(fields, raw)
         sess.buffer.append(frame)
+        text = rendered["text"]
+        if text is None:
+            text = (" ".join(f"{b:02X}" for b in raw) if fields is None
+                    else "  ".join(f"{k}={v}" for k, v in fields.items()))
         self.events.publish({
             "type": "rx",
             "session": session_name,
             "frame": frame.to_dict(with_fields=True),
-            "text": sess.scripts.render(fields, raw),
-            "html": sess.scripts.render_html(fields),
+            "text": text,
+            "html": rendered["html"],
             "decode": sess.decode(raw),
             "custom_render": sess.scripts.has_render,
         })
@@ -504,9 +511,12 @@ class App:
         r(Command("session.use", "切换当前会话；之后的 port.open / send / query 都作用在它上面", "write",
                   self.cmd_session_use, params={"name": {"type": "string", "desc": "会话名", "required": True}},
                   returns="{active}"))
-        r(Command("session.close", "关闭会话连接（不删会话）", "dangerous", self.cmd_session_close,
-                  params={"name": {"type": "string", "desc": "会话名，空则当前会话", "default": ""}},
-                  returns="{closed}"))
+        r(Command("session.close", "关闭会话连接；delete=true 时释放脚本进程并删除会话（可同名重建）",
+                  "dangerous", self.cmd_session_close,
+                  params={"name": {"type": "string", "desc": "会话名，空则当前会话", "default": ""},
+                          "delete": {"type": "bool", "desc": "是否删除会话并释放其脚本 Worker（默认只断连接）",
+                                     "default": False}},
+                  returns="{closed, deleted, actions, active?}"))
         r(Command("codec.list", "可用的字符编码", "readonly", self.cmd_codec_list, returns="codecs: [名称]"))
         r(Command("codec.set", "设置当前会话的收发编码（GBK 中文乱码时改它）", "write",
                   self.cmd_codec_set, params={
@@ -657,12 +667,14 @@ class App:
         payload = self._encode(data, encoding, "none")
         interval = max(10, int(interval_ms)) / 1000.0
         self._timer_stop.clear()
-        self._require_link()
+        # 捕获启动瞬间的连接对象：会话切换后 self.active 会指向新会话，
+        # 但本定时器必须继续写它启动时绑定的那条连接，否则数据发到错误设备。
+        link = self._require_link()
 
         def loop() -> None:
             while not self._timer_stop.wait(interval):
                 try:
-                    self.active.write(payload)
+                    link.write(payload)
                 except Exception as exc:  # noqa: BLE001
                     self.events.publish({"type": "error", "message": f"定时发送失败: {exc}"})
                     break
@@ -1020,7 +1032,10 @@ class App:
         items = [item for item in self.macros.load(name) if item.enabled]
         if not items:
             raise ValueError(f"命令集 {name} 里没有已启用的条目")
-        self._require_link()
+        # 捕获启动瞬间的连接与缓冲对象：会话切换后 self.active/self.buffer
+        # 会指向新会话，宏循环必须继续绑定启动时的会话。
+        link = self._require_link()
+        buffer = self.buffer
 
         self.cmd_macro_loop_stop()
         self._loop_stop.clear()
@@ -1042,10 +1057,10 @@ class App:
                 for index, item in enumerate(items):
                     if self._loop_stop.is_set():
                         break
-                    start = self.buffer.last_seq()
+                    start = buffer.last_seq()
                     try:
                         payload = self._encode(item.data, item.encoding, item.eol)
-                        self.active.write(payload)
+                        link.write(payload)
                     except Exception as exc:  # noqa: BLE001 - 断链/格式错都停止循环
                         self._loop_last_error = f"{type(exc).__name__}: {exc}"
                         self.events.publish({"type": "macro_loop", "state": "error",
@@ -1055,7 +1070,7 @@ class App:
                         break
                     if wait_reply > 0:
                         deadline = time.time() + wait_reply
-                        while (self.buffer.last_seq() == start and time.time() < deadline
+                        while (buffer.last_seq() == start and time.time() < deadline
                                and not self._loop_stop.is_set()):
                             time.sleep(0.003)
                     # 用 wait 而不是 sleep，保证停止指令能立刻生效
@@ -1101,6 +1116,8 @@ class App:
             raise ValueError("会话名不能为空")
         if name in self.sessions:
             raise ValueError(f"会话已存在: {name}")
+        if len(self.sessions) >= MAX_SESSIONS:
+            raise ValueError(f"会话数已达上限 {MAX_SESSIONS}，先关闭不再用的会话")
         self.sessions[name] = self._new_session(name)
         return {"created": name, "sessions": list(self.sessions)}
 
@@ -1111,11 +1128,34 @@ class App:
         self.events.publish({"type": "session", "active": name})
         return {"active": name}
 
-    def cmd_session_close(self, name: str = "") -> dict:
+    def cmd_session_close(self, name: str = "", delete: bool = False) -> dict:
+        """关闭会话连接；delete=True 时额外释放脚本 Worker 并移除会话。
+
+        默认 delete=False 保持原有语义（只断连接、保留会话），GUI 刷新列表
+        不会因此丢配置。需要真正回收资源/重建同名会话时用 delete=True。
+        """
         target = name or self._active_session
         if target not in self.sessions:
             raise KeyError(f"没有会话 {target}")
-        return {"closed": target, "actions": self.sessions[target].close()}
+        sess = self.sessions[target]
+        actions = sess.close()
+        result: dict = {"closed": target, "deleted": False, "actions": actions}
+        if delete:
+            # 停掉本会话的脚本进程，释放 Job 句柄，避免 create/close 循环泄漏。
+            sess.scripts.close()
+            del self.sessions[target]
+            result["deleted"] = True
+            # 关闭的是当前会话 → 切到 default 或剩余第一个；全删光则重建 default。
+            if self._active_session == target:
+                if self.sessions:
+                    self._active_session = ("default" if "default" in self.sessions
+                                            else next(iter(self.sessions)))
+                else:
+                    self._active_session = "default"
+                    self.sessions["default"] = self._new_session("default")
+                self.events.publish({"type": "session", "active": self._active_session})
+            result["active"] = self._active_session
+        return result
 
     def cmd_codec_list(self) -> list[str]:
         return CODECS

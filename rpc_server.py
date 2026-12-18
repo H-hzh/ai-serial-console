@@ -44,6 +44,11 @@ MAX_CONCURRENT = 8                  # 同时执行的最大命令数，防止并
 READ_TIMEOUT_S = 10                 # 单次请求读取超时
 MAX_BAD_TOKEN = 10                  # 单 IP 连续 token 错误上限
 BAD_TOKEN_WINDOW_S = 300            # 触发上限后的拒绝时长
+# 会长时间持槽的命令（等帧/等应答）：用独立信号量，避免慢请求打满主 gate
+# 让普通命令全部 429。慢命令自身也有上限，防止无限堆积。
+SLOW_COMMANDS = frozenset({"frames.capture", "query"})
+MAX_SLOW_CONCURRENT = 4
+MAX_BAD_IPS = 256                   # bad_tokens 字典上限，超出清最旧，防无界增长
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -71,8 +76,16 @@ def serve(app: App, host: str = "127.0.0.1", port: int = 8766,
                 f"SERIAL_RPC_TOKEN）；确需裸监听请显式传 allow_insecure_bind=True")
 
     gate = threading.BoundedSemaphore(MAX_CONCURRENT)
+    slow_gate = threading.BoundedSemaphore(MAX_SLOW_CONCURRENT)
     bad_tokens: dict[str, tuple[int, float]] = {}   # ip -> (连续错误数, 拒绝截止 monotonic)
     bad_lock = threading.Lock()
+
+    def _prune_bad_tokens(now: float) -> None:
+        """清理已过期的封禁项并限制字典规模（在 bad_lock 内调用）。"""
+        for ip in [ip for ip, (_, until) in bad_tokens.items() if until and now >= until]:
+            bad_tokens.pop(ip, None)
+        while len(bad_tokens) > MAX_BAD_IPS:
+            bad_tokens.pop(next(iter(bad_tokens)))
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "SerialDebugRPC/0.3"
@@ -113,6 +126,7 @@ def serve(app: App, host: str = "127.0.0.1", port: int = 8766,
             ip = self._client_ip()
             now = time.monotonic()
             with bad_lock:
+                _prune_bad_tokens(now)
                 count, blocked_until = bad_tokens.get(ip, (0, 0.0))
                 if blocked_until and now < blocked_until:
                     return False, 429, "token 错误次数过多，请稍后再试"
@@ -213,15 +227,20 @@ def serve(app: App, host: str = "127.0.0.1", port: int = 8766,
                                  "error": "服务端已禁用危险操作（需 --rpc-allow-danger 或 SERIAL_RPC_ALLOW_DANGEROUS=1）"})
                 return
             client = self._client_ip()
-            if not gate.acquire(blocking=False):
+            # 慢命令（等帧/等应答）用独立槽位，避免 long-poll 打满主 gate
+            # 让普通命令全部 429；两条通道各自有上限。
+            slow = command in SLOW_COMMANDS
+            used_gate = slow_gate if slow else gate
+            limit = MAX_SLOW_CONCURRENT if slow else MAX_CONCURRENT
+            if not used_gate.acquire(blocking=False):
                 self._send(429, {"ok": False,
-                                 "error": f"并发请求超过 {MAX_CONCURRENT} 上限，请稍后重试"})
+                                 "error": f"并发请求超过 {limit} 上限，请稍后重试"})
                 return
             try:
                 result = app.bus.call(command, args, source=f"agent:{client}",
                                       allow_dangerous=allow_danger)
             finally:
-                gate.release()
+                used_gate.release()
             self._send(200, result)
 
         def log_message(self, *args: Any) -> None:

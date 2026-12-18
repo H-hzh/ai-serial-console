@@ -385,7 +385,8 @@ IPC 两侧都做**有界行读取**：`readline(MAX_MESSAGE_BYTES + 1)` 在读�
 字节数超限（含多字节 UTF-8 字符数不超但字节超）统一抛 `MessageTooLarge` 并终止 Worker。
 `ProcessWorker.shutdown()` / `ScriptEngine.close()` 幂等且会注销 atexit 回调，
 `App.close()` 在 GUI 关窗、CLI 退出、`--serve` 收到 Ctrl+C 时统一释放全部会话的
-连接、Worker 和 Job 句柄。`session.close` 仍只断连接，不清空脚本状态。
+连接、Worker 和 Job 句柄。`session.close` 默认只断连接；加 `delete=true` 会释放脚本
+Worker 并删除会话（同名可重建），会话数上限 32。
 
 ```bash
 python runsd.py --serve                    # 默认 process，512MB / CPU 25% Job 护栏

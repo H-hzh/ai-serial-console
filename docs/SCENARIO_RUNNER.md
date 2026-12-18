@@ -19,7 +19,14 @@ Example:
 ```
 
 Step types: command (command + args), delay (ms, max 30000), assert
-(check=truthy|equals|contains|exists, path, optional value). Limits: 100 steps,
-256KB scenario file, 10-minute run. A command currently in progress is not
-forcibly interrupted by scenario.stop. Transmit commands can affect physical
+(check=truthy|equals|contains|exists, path, optional value). For `contains`,
+if the extracted value is a string/bytes/list/tuple/set/dict the check is
+membership (`value in actual`); for a scalar (int/float/bool) it falls back to
+equality (`actual == value`) to avoid a `TypeError` being misreported as a
+step failure. Limits: 100 steps,
+256KB scenario file, 10-minute run. `scenario.stop` is a soft stop: a `delay`
+is interrupted immediately (reported as `cancelled`, not a failed step); a
+command already in progress is **not** forcibly interrupted — it finishes
+normally, then the run ends before the next step (also reported as `cancelled`).
+This avoids cancelling a half-sent frame. Transmit commands can affect physical
 devices; inspect scenarios before running them.

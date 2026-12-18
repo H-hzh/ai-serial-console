@@ -58,6 +58,25 @@ def main():
     checked = analyze_frames([long_frame, long_frame, b"\x01\x03"])
     c = next(x for x in checked["checksum_candidates"] if x["algorithm"] == "crc16_modbus")
     assert c["matches"] == 2 and c["samples"] == 2 and c["ratio"] == 1.0
+
+    # 两帧恰好算出同一 bias 会 100% 匹配，但纯属巧合：置信度必须降级
+    two = [bytes.fromhex("AA 01 10 20 30 40"), bytes.fromhex("AA 03 11 21 31 41 42 43")]
+    two_res = analyze_frames(two)
+    two_lens = two_res["length_fields"]
+    assert two_lens, "两帧样本仍可给出候选，但不应高置信"
+    assert all(x["confidence"] == "low" for x in two_lens), two_lens
+    assert all(x["samples"] == 2 and x["value_kinds"] == 2 for x in two_lens), two_lens
+    assert two_res["format"]["length"]["confidence"] == "low"
+
+    # 样本充足（≥5 帧、长度值 ≥3 种、≥95% 一致）才给 high
+    rich = []
+    for i, ln in enumerate((6, 7, 8, 6, 7, 8, 7)):
+        rich.append(bytes([0xAA, ln - 4]) + bytes([i] * (ln - 2)))
+    rich_res = analyze_frames(rich)
+    rich_len = next(x for x in rich_res["length_fields"]
+                    if x["offset"] == 1 and x["width"] == 1)
+    assert rich_len["confidence"] == "high", rich_len
+    assert rich_len["value_kinds"] >= 3 and rich_len["samples"] >= 5, rich_len
     print("check_protocol_analyzer: PASS")
 
 

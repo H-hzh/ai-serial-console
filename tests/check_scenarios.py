@@ -1,6 +1,7 @@
 """Scenario Runner regression tests."""
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -104,6 +105,32 @@ def main():
             ],
         }, timeout_ms=1)
         assert timed.get("timeout") and "elapsed_ms" in timed
+
+        # stop 打断 delay：应返回 cancelled，而不是 failed_step
+        delayed = ScenarioRunner(lambda c, a: {"ok": True, "result": {}})
+        threading.Timer(0.03, delayed.stop).start()
+        dres = delayed.run({
+            "name": "stop_delay",
+            "steps": [{"type": "delay", "ms": 500},
+                      {"type": "command", "command": "demo", "args": {}}],
+        })
+        assert dres.get("cancelled") and "failed_step" not in dres, dres
+        assert dres["results"][0]["type"] == "delay" and "error" not in dres["results"][0], dres["results"]
+
+        # 命令执行期间 stop：命令正常完成后立刻收尾，不再进入下一步
+        def late_call(cmd, args):
+            if cmd == "first":
+                holder["late_runner"].stop()
+            return {"ok": True, "result": {}}
+        late_runner = ScenarioRunner(late_call)
+        holder["late_runner"] = late_runner
+        lres = late_runner.run({
+            "name": "stop_during_cmd",
+            "steps": [{"type": "command", "command": "first", "args": {}},
+                      {"type": "command", "command": "second", "args": {}}],
+        })
+        assert lres.get("cancelled") and lres["completed"] == 1, lres
+        assert lres["results"][0]["ok"], lres["results"]
     print("check_scenarios: PASS")
 
 

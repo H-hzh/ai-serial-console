@@ -290,7 +290,8 @@ Worker 回 `INVALID` 并以退出码 2 结束。`loads()` 先剥行尾 `\r\n` �
 的合法消息可通过），字节超限（含多字节 UTF-8）抛 `MessageTooLarge` 并终止 Worker。`ProcessWorker.shutdown()` /
 `ScriptEngine.close()` 幂等且注销 atexit 回调；退出统一走 `App.close()`（GUI 关窗、
 CLI 退出、`--serve` Ctrl+C 均已接入），释放所有会话的连接/Worker/Job 句柄。
-`session.close` 仍只断连接，不顺带停用脚本。
+`session.close` 默认只断连接；传 `delete=true` 时额外释放该会话的脚本 Worker/Job
+并移除会话项（同名可重建，关闭当前会话自动切到 default），会话数上限 32。
 
 ```bash
 python runsd.py --serve --script-memory-mb 256 --script-cpu-percent 10

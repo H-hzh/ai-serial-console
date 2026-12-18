@@ -263,24 +263,33 @@ class FramingPolicy:
         （随机噪声模糊测试 200 组只恢复 34 组）。这里直接扫描所有可能起点，
         找到 CRC 通过的整帧就切出；找不到才当作半包等待后续字节。
         """
-        buf = bytes(self._acc)
+        # memoryview 避免对每个起点做 O(n) 的 bytes 切片拷贝：
+        # 原实现 buf = bytes(self._acc) 后再 buf[i:] 会在每个起点复制剩余全部字节，
+        # 8KB 缓冲最坏 O(n²)。这里用只读视图零拷贝扫描，CRC 也走查表实现。
+        # 有效帧可能位于缓冲尾部（前面全是噪声），不能截断起点范围，
+        # 必须扫到 len(view)-1；零拷贝视图 + CRC 查表已把每起点成本降到 O(帧长)。
+        view = memoryview(self._acc)
+        total = len(view)
         for rule in self.rules:
             if rule.mode != "modbus":
                 continue
-            for i in range(len(buf)):
-                if buf[i] > 247:               # 合法 Modbus 站地址 0~247
+            for i in range(total):
+                if view[i] > 247:              # 合法 Modbus 站地址 0~247
                     continue
-                size = rule.frame_length(buf[i:])
-                if size <= 0 or i + size > len(buf):
+                size = rule.frame_length(view[i:])
+                if size <= 0 or i + size > total:
                     continue
-                if not rule._crc_valid(buf[i:i + size]):
+                if not rule._crc_valid(view[i:i + size]):
                     continue
+                # 删除/追加前必须释放视图，否则 bytearray 带导出不能 resize。
+                view.release()
                 if i:
                     self._note_drop("noise_prefix", i)
                     del self._acc[:i]
                 self._ready.append(bytes(self._acc[:size]))
                 del self._acc[:size]
                 return True
+        view.release()   # 本轮没命中也要释放，避免下次 feed 时残留导出
         return False
 
     def _extract(self) -> None:
