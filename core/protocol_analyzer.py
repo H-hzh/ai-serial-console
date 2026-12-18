@@ -27,19 +27,34 @@ def _checksum_matches(frames: list[bytes]) -> list[dict]:
         for endian in (("be", "le") if width == 2 else ("be",)):
             valid = 0
             checked = 0
+            payloads: set[bytes] = set()       # 去重后的有效帧体，衡量样本多样性
             for frame in frames:
                 if len(frame) <= width:
                     continue
                 checked += 1
+                payloads.add(bytes(frame[:-width]))
                 calc = fn(frame[:-width])
                 expected = calc.to_bytes(width, "big" if endian == "be" else "little")
                 valid += frame[-width:] == expected
             # 分母只算真正参与校验的帧；短帧跳过不应拉低匹配率
             ratio = valid / checked if checked else 0
+            kinds = len(payloads)
+            # 与长度字段统一的证据模型：两条完全相同（或只有单一负载）的帧
+            # 即便 100% 匹配也不能算高置信——没有第二个独立数据点验证算法。
+            if kinds >= 2:
+                if checked >= 5 and kinds >= 3 and ratio >= 0.95:
+                    confidence = "high"
+                elif checked >= 3 and ratio >= 0.8:
+                    confidence = "medium"
+                else:
+                    confidence = "low"
+            else:
+                confidence = "low"
             if ratio >= 0.8:
                 found.append({"algorithm": name, "field": "trailing", "width": width,
                               "byte_order": endian, "matches": valid,
-                              "samples": checked, "ratio": round(ratio, 3)})
+                              "samples": checked, "ratio": round(ratio, 3),
+                              "value_kinds": kinds, "confidence": confidence})
     return sorted(found, key=lambda x: (-x["ratio"], x["algorithm"], x["byte_order"]))
 
 
@@ -128,7 +143,8 @@ def _frame_format(prefix_hex: str, tail_hex: str,
         best = checksums[0]
         checksum = {"algorithm": best["algorithm"], "width": best["width"],
                     "matches": best["matches"], "samples": best["samples"],
-                    "ratio": best["ratio"]}
+                    "ratio": best["ratio"], "value_kinds": best.get("value_kinds"),
+                    "confidence": best.get("confidence")}
     parts = []
     if prefix_hex:
         parts.append(prefix_hex)
@@ -189,8 +205,12 @@ def analyze_frames(raw_frames: Iterable[bytes], limit: int = 100) -> dict:
                            "reason": "地址与功能码符合常见 Modbus RTU 范围"})
     checksum = _checksum_matches(frames)
     if checksum:
-        signatures.append({"protocol": checksum[0]["algorithm"], "confidence": "high",
-                           "reason": "尾部校验在多数样本中匹配"})
+        best = checksum[0]
+        conf = best.get("confidence", "low")
+        signatures.append({"protocol": best["algorithm"], "confidence": conf,
+                           "reason": (f"尾部校验匹配 {best['matches']}/{best['samples']} 帧，"
+                                      f"{best.get('value_kinds', 1)} 种不同负载；"
+                                      f"置信度 {conf}")})
     lengths = _length_candidates(frames, prefix)
     prefix_hex = _hex(frames[0][:prefix])
     tail_hex = _hex(frames[0][-suffix:]) if suffix else ""
@@ -209,6 +229,8 @@ def analyze_frames(raw_frames: Iterable[bytes], limit: int = 100) -> dict:
         "notes": [
             "分析结果是启发式建议，不代表已确认协议。",
             "长度字段按多数样本推断，matches/samples 为匹配比例；异常帧不否决整个候选。",
+            "长度字段与校验算法共用证据模型：样本数、去重负载数(value_kinds)、匹配数与匹配率共同决定置信度；"
+            "仅 1~2 种负载或不足 3 帧不得标高置信。",
             "长度字段和校验算法需要结合更多样本及设备协议文档复核。",
             "本命令只读，不会自动修改断帧规则或向设备发送数据。"
         ]

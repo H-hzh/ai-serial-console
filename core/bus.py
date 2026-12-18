@@ -317,11 +317,24 @@ class CommandBus:
                 ptype = spec.get("type", "string")
                 try:
                     if ptype == "integer":
+                        # 浮点带小数部分不允许静默截断（3.9 → 3 会改变语义）
+                        if isinstance(value, float) and not value.is_integer():
+                            raise ValueError(f"参数 {pname} 期望整数，收到小数 {value!r}")
                         value = int(value)
                     elif ptype == "number":
                         value = float(value)
                     elif ptype == "boolean":
-                        value = bool(value) if not isinstance(value, str) else value.lower() in ("1", "true", "yes")
+                        if isinstance(value, str):
+                            low = value.strip().lower()
+                            if low in ("1", "true", "yes", "on"):
+                                value = True
+                            elif low in ("0", "false", "no", "off"):
+                                value = False
+                            else:
+                                # 未知布尔串不能静默变 False（如拼错的 "ture"）
+                                raise ValueError(f"参数 {pname} 期望布尔值，收到 {value!r}")
+                        else:
+                            value = bool(value)
                 except (TypeError, ValueError) as exc:
                     raise ValueError(f"参数 {pname} 期望 {ptype}，收到 {value!r}") from exc
                 # enum / 范围 / 长度校验（spec 里声明了才查，向前兼容）

@@ -125,7 +125,9 @@ class ProtocolAnalyzerPage(QWidget):
         checksums = result.get("checksum_candidates") or []
         sections.extend(
             f"- {item.get('algorithm')}，{item.get('byte_order', 'be')}，"
-            f"{item.get('width')} 字节，匹配率 {item.get('ratio')}"
+            f"{item.get('width')} 字节，匹配 {item.get('matches')}/{item.get('samples')}，"
+            f"匹配率 {item.get('ratio')}，负载种类 {item.get('value_kinds', '—')}，"
+            f"置信度 {item.get('confidence', '—')}"
             for item in checksums
         )
         if not checksums:

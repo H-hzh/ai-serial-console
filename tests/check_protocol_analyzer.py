@@ -77,6 +77,36 @@ def main():
                     if x["offset"] == 1 and x["width"] == 1)
     assert rich_len["confidence"] == "high", rich_len
     assert rich_len["value_kinds"] >= 3 and rich_len["samples"] >= 5, rich_len
+
+    # CRC 置信度与长度字段共用证据模型：两条完全相同帧不得标高置信
+    dup = analyze_frames([modbus, modbus])
+    dup_c = next(x for x in dup["checksum_candidates"]
+                 if x["algorithm"] == "crc16_modbus")
+    assert dup_c["ratio"] == 1.0 and dup_c["value_kinds"] == 1
+    assert dup_c["confidence"] == "low", dup_c
+    dup_sig = next(x for x in dup["signatures"]
+                   if x["protocol"] == "crc16_modbus")
+    assert dup_sig["confidence"] == "low", dup_sig
+    assert dup["format"]["checksum"]["confidence"] == "low"
+
+    # 多条不同 Modbus 帧（多种负载、足够样本）才给高置信
+    def modbus_frame(seq):
+        body = bytes([1, 3, 0, 0, 0, seq])
+        crc = 0xFFFF
+        for b in body:
+            crc ^= b
+            for _ in range(8):
+                crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+        return body + bytes([crc & 0xFF, crc >> 8])
+
+    rich_m = analyze_frames([modbus_frame(i) for i in range(1, 9)])
+    rich_c = next(x for x in rich_m["checksum_candidates"]
+                  if x["algorithm"] == "crc16_modbus")
+    assert rich_c["confidence"] == "high", rich_c
+    assert rich_c["value_kinds"] >= 3 and rich_c["samples"] >= 5, rich_c
+    rich_sig = next(x for x in rich_m["signatures"]
+                    if x["protocol"] == "crc16_modbus")
+    assert rich_sig["confidence"] == "high", rich_sig
     print("check_protocol_analyzer: PASS")
 
 

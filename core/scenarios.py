@@ -140,8 +140,26 @@ def _get_path(value:Any,path:str)->Any:
         else: raise KeyError(f"结果路径不存在: {path}")
     return cur
 
+class _Missing:
+    """断言路径不存在的哨兵：走正常断言失败，而不是抛异常变成步骤故障。"""
+    def __repr__(self):
+        return "<missing>"
+
+
+MISSING = _Missing()
+
+
+def _get_path_or_missing(value: Any, path: str) -> Any:
+    try:
+        return _get_path(value, path)
+    except (KeyError, IndexError, TypeError):
+        return MISSING
+
+
 def _assert_passed(check: str, actual: Any, value: Any = None) -> bool:
     """断言判断；contains 对标量退化为相等，避免 int in int 的 TypeError。"""
+    if actual is MISSING:
+        return False   # 路径不存在：所有断言都判失败，语义清晰
     if check == "truthy":
         return bool(actual)
     if check == "equals":
@@ -185,9 +203,13 @@ class ScenarioRunner:
                         if not response.get("ok"): raise RuntimeError(response.get("error","命令失败"))
                         last=response.get("result"); row.update(command=step["command"],result=last)
                     else:
-                        actual=_get_path(last,step.get("path","")); check=step["check"]
+                        actual=_get_path_or_missing(last, step.get("path", "")); check=step["check"]
                         passed=_assert_passed(check, actual, step.get("value"))
-                        row.update(check=check,actual=actual,passed=passed)
+                        row.update(check=check,
+                                   actual=None if actual is MISSING else actual,
+                                   passed=passed)
+                        if actual is MISSING:
+                            row["path_missing"] = True
                         if not passed: raise AssertionError("场景断言失败")
                     row["ok"]=True
                 except Exception as exc:

@@ -27,6 +27,8 @@ class ScenarioPage(QWidget):
         self._signals = _Signals(self)
         self._signals.finished.connect(self._on_run_finished)
         self._running = False
+        self._selected_row = -1       # 当前正在编辑的步骤行
+        self._suppress_select = False  # 防止切行回拉时递归
         self._build()
         self._refresh()
         self._poll = QTimer(self)
@@ -139,6 +141,9 @@ class ScenarioPage(QWidget):
         self._render_steps(data["steps"])
 
     def _render_steps(self, steps):
+        # 整表重建：先清空编辑状态，避免把旧行内容提交到新表的同名行
+        self._selected_row = -1
+        self._suppress_select = True
         self.steps.setRowCount(0)
         for i, step in enumerate(steps):
             row = self.steps.rowCount()
@@ -152,6 +157,8 @@ class ScenarioPage(QWidget):
             self.steps.item(row, 0).setData(32, step)
         if self.steps.rowCount():
             self.steps.selectRow(0)
+        self._suppress_select = False
+        self._select_step(0 if self.steps.rowCount() else -1)
 
     def _steps_data(self):
         result = []
@@ -162,14 +169,30 @@ class ScenarioPage(QWidget):
         return result
 
     def _select_step(self, row, *_):
-        if row < 0 or row >= self.steps.rowCount():
+        if self._suppress_select:
             return
+        if row < 0 or row >= self.steps.rowCount():
+            self._selected_row = -1
+            return
+        # 切到另一行前，先把编辑框里的内容提交回旧行，避免未保存的编辑丢失。
+        if self._selected_row >= 0 and self._selected_row != row \
+                and self._selected_row < self.steps.rowCount():
+            if not self._commit_step_editor(self._selected_row):
+                # 提交失败：把选中行拉回旧行，不允许带脏内容切换
+                self._suppress_select = True
+                self.steps.selectRow(self._selected_row)
+                self._suppress_select = False
+                return
+        self._selected_row = row
+        self._suppress_select = True
         data = self.steps.item(row, 0).data(32)
         self.step_json.setPlainText(json.dumps(data, ensure_ascii=False, indent=2))
+        self._suppress_select = False
 
-    def _commit_step_editor(self):
-        row = self.steps.currentRow()
-        if row < 0:
+    def _commit_step_editor(self, row=None):
+        if row is None:
+            row = self._selected_row
+        if row < 0 or row >= self.steps.rowCount():
             return True
         try:
             value = json.loads(self.step_json.toPlainText())
@@ -190,13 +213,10 @@ class ScenarioPage(QWidget):
     def _add_step(self, step):
         if not self._commit_step_editor():
             return
-        row = self.steps.rowCount()
-        self.steps.insertRow(row)
-        for col, value in enumerate((str(row + 1), step.get("type", ""), "", "待执行")):
-            self.steps.setItem(row, col, QTableWidgetItem(value))
-        self.steps.item(row, 0).setData(32, step)
-        self.steps.selectRow(row)
-        self._select_step(row)
+        steps = self._steps_data()
+        steps.append(step)
+        self._render_steps(steps)
+        self._select_step(self.steps.rowCount() - 1)
 
     def _add_command(self):
         names = [n for n in self.app.bus.names()
@@ -213,9 +233,13 @@ class ScenarioPage(QWidget):
 
     def _remove_step(self):
         row = self.steps.currentRow()
-        if row >= 0:
-            self.steps.removeRow(row)
-            self._renumber()
+        if row < 0:
+            return
+        # 删除当前行即放弃该行未提交的编辑；用统一重建同步选中/编辑状态
+        steps = self._steps_data()
+        if row < len(steps):
+            del steps[row]
+        self._render_steps(steps)
 
     def _move_step(self, delta):
         row = self.steps.currentRow()
@@ -227,7 +251,7 @@ class ScenarioPage(QWidget):
         steps = self._steps_data()
         steps[row], steps[target] = steps[target], steps[row]
         self._render_steps(steps)
-        self.steps.selectRow(target)
+        self._select_step(target)
 
     def _renumber(self):
         for row in range(self.steps.rowCount()):
