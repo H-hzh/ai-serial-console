@@ -22,6 +22,31 @@ from typing import Any, Callable
 
 RISK_LEVELS = {"readonly": 0, "write": 1, "dangerous": 2}
 
+# 操作能力分级（叠加在 risk 之上，不改变现有三级语义）。
+# read/analyze/draft 对 AI 默认放行；write_once 需本轮用户明确授权；
+# persistent/destructive 禁止 AI 直接调用——只能由 GUI/CLI/RPC 执行。
+CAPABILITIES = ("read", "analyze", "draft", "write_once", "persistent", "destructive")
+CAPABILITY_BY_RISK = {"readonly": "read", "write": "write_once", "dangerous": "destructive"}
+# 显式覆盖：分析类、本地草稿/配置类、持续后台任务类；未列出的按 risk 派生。
+CAPABILITY_OVERRIDES = {
+    # 分析/推断（只读）
+    "protocol.analyze": "analyze", "checksum.infer": "analyze", "checksum.calc": "analyze",
+    "frames.inspect": "analyze", "calib.analyze": "analyze", "framing.test": "analyze",
+    "ota.parse": "analyze", "ota.packets": "analyze", "ota.build": "analyze",
+    # 草稿/本地配置（不直接向设备发业务数据）
+    "scenario.save": "draft", "script.create": "draft", "script.update": "draft",
+    "macro.put": "draft", "macro.add_item": "draft", "macro.remove_item": "draft",
+    "profile.save": "draft", "profile.export": "draft", "profile.import": "draft",
+    "frames.export": "draft", "calib.export": "draft", "framing.set": "draft",
+    "framing.clear": "draft", "frames.set_capacity": "draft", "codec.set": "draft",
+    "modbus.map.put": "draft", "script.timeout": "draft", "session.create": "draft",
+    "session.use": "draft", "script.activate": "draft",
+    # 持续后台任务（场景/AI 不得遗留）
+    "timer.start": "persistent", "macro.loop_start": "persistent", "macro.run": "persistent",
+}
+# AI 来源下禁止直接调用的能力；工具列表也不暴露。
+AI_FORBIDDEN_CAPABILITIES = ("persistent", "destructive")
+
 # 严格参数校验：默认开启，未知参数直接报错（避免 AI 拼错参数却静默用默认值）。
 # 设 BUS_STRICT_ARGS=0 可退回"忽略未知参数"的旧行为，兼容不规范的旧客户端。
 STRICT_ARGS = os.environ.get("BUS_STRICT_ARGS", "1").strip().lower() not in (
@@ -95,6 +120,12 @@ class Command:
     handler: Callable[..., Any]
     params: dict[str, dict] = field(default_factory=dict)
     returns: str = ""
+    capability: str = ""  # 空则按 risk 派生 / 显式覆盖表推断
+
+    def __post_init__(self) -> None:
+        if not self.capability:
+            self.capability = CAPABILITY_OVERRIDES.get(
+                self.name, CAPABILITY_BY_RISK.get(self.risk, "read"))
 
     def json_schema(self) -> dict:
         props: dict[str, dict] = {}
@@ -119,7 +150,7 @@ class Command:
         desc = self.summary
         if self.returns:
             desc = f"{desc}\n返回值：{self.returns}"
-        desc = f"{desc}\n风险等级：{self.risk}"
+        desc = f"{desc}\n风险等级：{self.risk}\n操作能力：{self.capability}"
         return {
             "type": "function",
             "function": {"name": self.name, "description": desc, "parameters": self.json_schema()},
@@ -130,6 +161,7 @@ class Command:
             "name": self.name,
             "summary": self.summary,
             "risk": self.risk,
+            "capability": self.capability,
             "params": self.params,
             "returns": self.returns,
         }
@@ -149,6 +181,8 @@ class CommandBus:
                 raise ValueError(f"命令重复注册: {cmd.name}")
             if cmd.risk not in RISK_LEVELS:
                 raise ValueError(f"非法风险等级: {cmd.risk}")
+            if cmd.capability not in CAPABILITIES:
+                raise ValueError(f"非法操作能力: {cmd.capability}")
             self._commands[cmd.name] = cmd
 
     def get(self, name: str) -> Command:
@@ -163,11 +197,18 @@ class CommandBus:
     def specs(self) -> list[dict]:
         return [self._commands[n].describe() for n in self.names()]
 
-    def openai_tools(self, allow_dangerous: bool = False) -> list[dict]:
+    def openai_tools(self, allow_dangerous: bool = False,
+                     exclude_capabilities: tuple[str, ...] = ()) -> list[dict]:
+        """生成 OpenAI function tools。
+
+        exclude_capabilities：给 AI 用时排除的能力（如 persistent/destructive），
+        让模型看不到这些工具。这是第一道闸；真正的强制点在 call()。
+        """
         return [
             c.to_openai_tool()
             for c in (self._commands[n] for n in self.names())
-            if allow_dangerous or c.risk != "dangerous"
+            if (allow_dangerous or c.risk != "dangerous")
+            and c.capability not in exclude_capabilities
         ]
 
     def call(
@@ -176,8 +217,16 @@ class CommandBus:
         args: dict | None = None,
         source: str = "gui",
         allow_dangerous: bool = False,
+        ai_intent: bool = False,
     ) -> dict:
-        """统一入口。任何来源的调用都会落到这里，并留下审计记录。"""
+        """统一入口。任何来源的调用都会落到这里，并留下审计记录。
+
+        AI 能力闸门（source 以 ai 开头）：在权限入口强制执行，不能只在提示词约束。
+          - persistent / destructive：一律拒绝 AI 直接调用
+          - write_once：需 ai_intent=True（本轮用户明确授权），默认拒绝
+          - read / analyze / draft：放行
+        GUI / CLI / MCP / 场景执行等非 AI 来源行为不变。
+        """
         args = dict(args or {})
         started = time.time()
         record = {"ts": started, "source": source, "name": name, "args": args}
@@ -187,6 +236,14 @@ class CommandBus:
                 raise PermissionError(
                     f"命令 {name} 属于危险操作，需显式授权（allow_dangerous=True）"
                 )
+            if source.startswith("ai"):
+                cap = cmd.capability
+                if cap in AI_FORBIDDEN_CAPABILITIES:
+                    raise PermissionError(
+                        f"AI 不得直接调用 {cap} 类命令 {name}；请在界面手动操作")
+                if cap == "write_once" and not ai_intent:
+                    raise PermissionError(
+                        f"命令 {name} 会向设备写数据，需本轮明确授权（ai_intent=True）")
             clean = self._coerce_args(cmd, args)
             result = cmd.handler(**clean)
             out = {"ok": True, "command": name, "result": result,
