@@ -17,6 +17,12 @@ from core.app import App  # noqa: E402
 TARGET = ROOT / "docs" / "COMMANDS.md"
 
 RISK_LABEL = {"readonly": "只读", "write": "写入", "dangerous": "危险"}
+CAPABILITY_LABEL = {
+    "read": "只读查询", "analyze": "分析推断", "draft": "草稿/本地配置",
+    "write_once": "一次性写设备", "persistent": "持续后台任务", "destructive": "破坏性",
+}
+# AI 来源下禁止直接调用的能力（与 core/bus.py 保持一致，仅用于文档标注）
+AI_FORBIDDEN = ("persistent", "destructive")
 
 
 def render(app: App) -> str:
@@ -37,6 +43,14 @@ def render(app: App) -> str:
         "",
         "危险命令必须带 `allow_dangerous: true`（客户端用 `--danger`），否则总线直接拒绝。",
         "",
+        "## 操作能力与 AI 权限",
+        "",
+        "每条命令另标「操作能力」，与上面的 risk 三级叠加，用于约束 AI 代理：",
+        "- `read` / `analyze` / `draft`：AI 可直接调用。",
+        "- `write_once`：AI 调用需本轮用户明确授权（发送/查询/打开/设置等指令），在命令总线强制。",
+        "- `persistent` / `destructive`：AI 不可调用，工具列表不暴露，界面手动执行。",
+        "非 AI 来源（GUI / CLI / MCP / 场景执行）不受能力闸门影响，行为与从前一致。",
+        "",
         "---",
         "",
     ]
@@ -51,10 +65,19 @@ def render(app: App) -> str:
             continue
         lines += [f"## {RISK_LABEL[risk]}命令（{len(group)} 条）", ""]
         for spec in group:
+            cap = spec.get("capability", "")
+            ai_tag = ""
+            if cap in AI_FORBIDDEN:
+                ai_tag = "（AI 不可调用）"
+            elif cap == "write_once":
+                ai_tag = "（AI 调用需本轮明确授权）"
             lines.append(f"### `{spec['name']}`")
             lines.append("")
             lines.append(spec["summary"])
             lines.append("")
+            if cap:
+                lines.append(f"- 操作能力：{CAPABILITY_LABEL.get(cap, cap)}{ai_tag}")
+                lines.append("")
             params = spec["params"]
             if params:
                 lines.append("| 参数 | 类型 | 必填 | 默认 | 说明 |")

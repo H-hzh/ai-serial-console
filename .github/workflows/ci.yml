@@ -1,0 +1,63 @@
+name: Cross-platform regression
+
+on:
+  push:
+    branches: [master, "feature/**"]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: Python 3.11 / ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      # Keep test output deterministic across Windows locales/code pages.
+      PYTHONUTF8: "1"
+      # CI is headless; Qt tests should use the offscreen platform plugin.
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux Qt runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyflakes
+
+      - name: Compile Python sources
+        run: python -m compileall -q agent core ui tests
+
+      - name: Run regression checks
+        run: |
+          python -c "import glob, subprocess, sys; files=sorted(glob.glob('tests/check_*.py')); print('Running', len(files), 'checks'); [subprocess.run([sys.executable, f], check=True) for f in files]"
+
+      - name: Run application self-test
+        run: python runsd.py --selftest
+
+      - name: Check generated command documentation
+        run: python tools/gen_docs.py --check
+
+      - name: Static analysis
+        run: python -m pyflakes agent core ui

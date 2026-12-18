@@ -20,6 +20,20 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+def _build_crc16_modbus_table() -> tuple[int, ...]:
+    """Modbus CRC16 查表：把每字节 8 次位移缩成 1 次查表 + 2 次位移。"""
+    table = []
+    for byte in range(256):
+        crc = byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+        table.append(crc & 0xFFFF)
+    return tuple(table)
+
+
+_CRC16_MODBUS_TABLE = _build_crc16_modbus_table()
+
+
 @dataclass
 class FramingRule:
     """一条帧定界规则。
@@ -128,12 +142,15 @@ class FramingRule:
             raise ValueError(f"规则 {self.name}: direction 只能是 auto/master/slave")
 
     @staticmethod
-    def _crc16_modbus(data: bytes) -> int:
+    def _crc16_modbus(data) -> int:
+        """Modbus CRC16（低字节在前），查表实现，接受 bytes/memoryview。
+
+        必须先与旧逐位实现逐字节等价：用同一个表按反射多项式 0xA001 生成。
+        """
         crc = 0xFFFF
-        for b in data:
-            crc ^= b
-            for _ in range(8):
-                crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
+        table = _CRC16_MODBUS_TABLE
+        for b in data:                      # memoryview 迭代直接给 int
+            crc = (crc >> 8) ^ table[(crc ^ b) & 0xFF]
         return crc & 0xFFFF
 
     def frame_length(self, buf: bytes) -> int:

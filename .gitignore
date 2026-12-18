@@ -34,6 +34,7 @@ profiles/net_hosts.json
 profiles/settings.json
 profiles/sessions.json
 profiles/modbus_map.json
+profiles/scenarios/*.json
 
 # 演示/自测时生成的解析脚本（非项目源码）
 scripts/receive/ef_demo.py

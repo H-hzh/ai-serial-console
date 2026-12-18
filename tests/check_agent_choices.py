@@ -9,7 +9,7 @@ import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from agent.llm import AgentLoop, LLMConfig
+from agent.llm import AgentLoop, LLMConfig, _scenario_intent_allowed
 from core.bus import CommandBus
 
 
@@ -95,6 +95,37 @@ def main() -> int:
            f"reply={r.reply!r} error={r.error!r}")
     finally:
         _restore("openai", prev)
+
+
+    # ---- 5. 场景工具必须由本轮用户消息明确授权 ----
+    ck("仅要求设计场景不授权保存",
+       not _scenario_intent_allowed("scenario.save", "帮我设计一个 Modbus 测试场景"))
+    ck("明确要求保存才允许保存",
+       _scenario_intent_allowed("scenario.save", "请保存这个场景"))
+    ck("明确要求执行才允许运行",
+       _scenario_intent_allowed("scenario.run", "现在执行这个场景"))
+    ck("否定执行语句不会误触发运行",
+       not _scenario_intent_allowed("scenario.run", "不要执行，只展示方案"))
+    ck("不执行的简短否定也必须拒绝",
+       not _scenario_intent_allowed("scenario.run", "不执行，先展示方案"))
+    ck("否定保存不影响同句明确执行",
+       _scenario_intent_allowed("scenario.run", "不要保存，但请执行这个场景"))
+    ck("否定执行不影响同句明确保存",
+       _scenario_intent_allowed("scenario.save", "不要执行，但请保存场景"))
+    ck("未授权删除被拒绝",
+       not _scenario_intent_allowed("scenario.delete", "帮我看看这个场景"))
+    ck("明确停止指令允许停止",
+       _scenario_intent_allowed("scenario.stop", "停止当前场景"))
+    ck("不要在运行时改配置不授权运行",
+       not _scenario_intent_allowed("scenario.run", "不要在运行时改配置"))
+    ck("场景中描述报错不授权运行",
+       not _scenario_intent_allowed("scenario.run", "这个场景运行时报错了"))
+    ck("询问运行日志不授权运行",
+       not _scenario_intent_allowed("scenario.run", "运行日志在哪"))
+    ck("运行这个场景仍可授权",
+       _scenario_intent_allowed("scenario.run", "请运行这个场景"))
+    ck("执行器一词不误触发运行",
+       not _scenario_intent_allowed("scenario.run", "执行器在哪配置"))
 
     passed = sum(1 for _, ok, _ in checks if ok)
     for name, ok, extra in checks:

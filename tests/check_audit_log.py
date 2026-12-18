@@ -81,6 +81,20 @@ def main() -> int:
            f"mem={mem['args']} disk={row['args']}")
         ck("审计出口无凭据明文", "SECRET" not in json.dumps(cb.audit(10)))
 
+        # 4b) 值级兜底：凭据塞进普通键也要打码；正常 HEX 帧不能误伤
+        cb.call("audit.echo", {
+            "data": "EF EF 00 04 FF 00 01 E2",                 # 正常 HEX 帧
+            "msg": "调用失败 sk-abcdefghijklmnopqrstuvwxyz",      # LLM key 藏在文本里
+            "raw": "Authorization: Bearer abcdef1234567890",
+            "payload": 'connect api_key=supersecretvalue done',
+        }, source="gui")
+        row2 = read_lines(log)[-1]["args"]
+        ck("HEX 帧不被误伤", row2["data"] == "EF EF 00 04 FF 00 01 E2", str(row2["data"]))
+        ck("文本内 sk- 密钥打码", "sk-abcdefghijklmnopqrstuvwxyz" not in str(row2)
+           and "***" in row2["msg"], str(row2["msg"]))
+        ck("Bearer 令牌打码", "abcdef1234567890" not in str(row2), str(row2["raw"]))
+        ck("内联 api_key 打码", "supersecretvalue" not in str(row2), str(row2["payload"]))
+
         # 5) 写盘失败不影响命令调用
         bad = CommandBus(audit_log=tmp / "nope" / "audit.log")
         # 用一个注定失败的路径：父目录是文件

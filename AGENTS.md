@@ -13,7 +13,7 @@
 | 项目根 | 本仓库根目录（下面用 `python` 指代已激活环境里的解释器） |
 | Python | 任意 Python 3.10+，依赖见 `requirements.txt`（`pip install -r requirements.txt`） |
 | 控制端口 | HTTP `8766`、MCP `8765`（都只监听 `127.0.0.1`） |
-| 命令数 | 69（只读 30 / 写入 32 / 危险 7） |
+| 命令数 | 77（只读 34 / 写入 34 / 危险 9） |
 | 解析脚本 | `scripts/receive/*.py`，改文件 ≤100ms 自动热重载 |
 | 会话 | 可同时开多路（2 串口 / 串口+TCP），各自独立缓冲与脚本，`session.use` 切换 |
 
@@ -22,7 +22,7 @@
 ```bash
 cd <本仓库根目录>
 python runsd.py --serve        # 无界面常驻，给 Agent 用
-python tools/rpc.py health     # 确认活着，返回 69 条命令
+python tools/rpc.py health     # 确认活着，返回 77 条命令
 ```
 
 安全默认值：**只绑 127.0.0.1、无 token（兼容本机脚本）、危险操作默认禁用**。
@@ -46,7 +46,7 @@ RPC 请求边界：1 MB 体、POST 必须带合法 Content-Length 且实读字�
 
 ## 1. 我能做什么 / 不能做什么
 
-**能做**：开关串口、开关 TCP/UDP、发帧、收帧、抓时间窗数据、写/改/验证/激活解析脚本、读解析结果、批量发送预置命令集、查审计日志、定时发送。
+**能做**：开关串口、开关 TCP/UDP、发帧、收帧、抓时间窗数据、写/改/验证/激活解析脚本、读解析结果、批量发送预置命令集、运行可复用 Scenario Runner 场景、查审计日志、定时发送。
 
 **不能做**：点界面按钮（GUI 是给人类看的，我走命令总线）；硬实时闭环（HTTP + 推理有 0.1~3s 延迟，只能"发一条、等、判断、再发"）。
 
@@ -290,7 +290,8 @@ Worker 回 `INVALID` 并以退出码 2 结束。`loads()` 先剥行尾 `\r\n` �
 的合法消息可通过），字节超限（含多字节 UTF-8）抛 `MessageTooLarge` 并终止 Worker。`ProcessWorker.shutdown()` /
 `ScriptEngine.close()` 幂等且注销 atexit 回调；退出统一走 `App.close()`（GUI 关窗、
 CLI 退出、`--serve` Ctrl+C 均已接入），释放所有会话的连接/Worker/Job 句柄。
-`session.close` 仍只断连接，不顺带停用脚本。
+`session.close` 默认只断连接；传 `delete=true` 时额外释放该会话的脚本 Worker/Job
+并移除会话项（同名可重建，关闭当前会话自动切到 default），会话数上限 32。
 
 ```bash
 python runsd.py --serve --script-memory-mb 256 --script-cpu-percent 10
@@ -525,7 +526,7 @@ core/script_process.py 宿主侧 Worker 代理（JSONL IPC / 超时 / 重建上�
 core/script_worker.py  子进程入口（用户代码唯一执行点）
 core/net_mgr.py       TCP 客户端 / TCP 服务端 / UDP，与串口同样的 open/write/status 契约
 core/macros.py        扩展命令集存储（profiles/commands/*.json）
-core/app.py           装配层 + 69 条命令的实现 ← 加新命令改这里
+core/app.py           装配层 + 77 条命令的实现 ← 加新命令改这里
 agent/llm.py          内置 AI 的 tool calling 循环
 agent/prompt.py       系统提示词（约束"先观察再写脚本"）
 agent/tools.py        命令表 → OpenAI tools schema
@@ -636,3 +637,17 @@ rpc.py status                                            # 汇总状态
 rpc.py call port.close '{}' --danger                      # 关串口
 rpc.py call link.disconnect '{}' --danger                 # 断 TCP
 ```
+
+
+## Scenario Runner
+
+场景以 JSON 保存在 `profiles/scenarios/`。通过 `scenario.save/list/get/run/stop/status/delete` 管理；步骤仅支持 CommandBus 命令、有限延时和结果断言。运行时禁止递归调用 scenario 命令及所有 dangerous 命令，失败即停止。单场景最多 100 步、256KB、单次运行最长 10 分钟；停止请求在步骤边界或延时中生效，不能中断正在执行的底层命令。详见 [docs/SCENARIO_RUNNER.md](docs/SCENARIO_RUNNER.md)。
+
+
+## Protocol Analyzer
+
+`protocol.analyze` 对最近 2~200 帧做只读启发式分析，输出常量字节位置、公共帧头/帧尾、候选长度字段、尾部校验候选和协议特征。分析结果仅作提示，不会自动应用断帧规则或发送设备命令。
+
+## AI 协作边界
+
+AI 可调用 `protocol.analyze` 进行只读分析，并可按用户明确要求保存场景定义。由于 `scenario.run` 可能对真实设备产生写入或控制动作，该命令标记为 dangerous，必须显式授权；AI 不得将“生成/设计场景”推断为“执行场景”。

@@ -24,6 +24,8 @@ from .net_mgr import NetManager, local_ipv4_addresses
 from .script_job import JobLimits
 from .scripts import ScriptEngine, check_loop_risk, safe_script_path
 from .serial_mgr import SerialManager
+from .scenarios import ScenarioStore, ScenarioRunner
+from .protocol_analyzer import analyze_frames
 from .session import CODECS, Session
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,6 +44,7 @@ MODBUS_FILE = PROFILE_DIR / "modbus_map.json"
 EXPORT_DIR = ROOT / "exports"
 
 CHECKSUM_ALGOS = ["crc16_modbus", "crc16_ccitt", "crc8", "lrc", "sum8", "sum16", "xor8"]
+MAX_SESSIONS = 32    # 会话数上限：每个会话持一组脚本 Worker/Job 句柄，防止无界累积
 
 
 def _checksum(algo: str, data: bytes) -> int:
@@ -127,6 +130,8 @@ class App:
         self.bus = CommandBus(audit_log=AUDIT_LOG)
         self.events = EventBus()
         self.macros = MacroStore(MACRO_DIR)
+        self.scenarios = ScenarioStore(PROFILE_DIR / "scenarios")
+        self.scenario_runner = ScenarioRunner(self._scenario_call)
         self.settings: dict = self._load_json(SETTINGS_FILE, {}) or {}
         self.buffer_capacity = int(self.settings.get("buffer_capacity", 10000))
         self.sessions: dict[str, Session] = {}
@@ -144,6 +149,10 @@ class App:
         self._loop_cfg: dict | None = None
         self._loop_round = 0
         self._loop_last_error: str | None = None
+        # 场景生命周期：记录由场景启动的后台任务 owner token，结束按 owner 回收，
+        # 不误停用户手动启动的 timer / macro loop。
+        self._scenario_owner: str | None = None
+        self._scenario_owned: dict[str, set[str]] = {}
         self.started_at = time.time()
         self._closed = False
         self.close_warnings: list[str] = []   # close() 时未能退出的线程名，供诊断
@@ -232,7 +241,9 @@ class App:
         sess = self.sessions.get(session_name)
         if sess is None:
             return
-        fields = sess.scripts.parse_frame(raw)
+        # 一次 IPC 拿到解析字段与渲染结果（旧实现是 parse+render+render_html 三次往返）。
+        rendered = sess.scripts.process_frame(raw)
+        fields = rendered["fields"]
         if not src and sess.serial.is_open:
             src = f"serial:{sess.serial.params.get('port', '')}"
         frame = Frame(seq=sess.buffer.next_seq(),
@@ -242,12 +253,16 @@ class App:
             frame.note = "脚本解析异常"
         self._annotate_modbus(fields, raw)
         sess.buffer.append(frame)
+        text = rendered["text"]
+        if text is None:
+            text = (" ".join(f"{b:02X}" for b in raw) if fields is None
+                    else "  ".join(f"{k}={v}" for k, v in fields.items()))
         self.events.publish({
             "type": "rx",
             "session": session_name,
             "frame": frame.to_dict(with_fields=True),
-            "text": sess.scripts.render(fields, raw),
-            "html": sess.scripts.render_html(fields),
+            "text": text,
+            "html": rendered["html"],
             "decode": sess.decode(raw),
             "custom_render": sess.scripts.has_render,
         })
@@ -453,6 +468,10 @@ class App:
                       "data": {"type": "string", "desc": "整帧 HEX（含校验字段）", "required": True},
                       "at": {"type": "string", "desc": "校验字段位置：last(末尾1字节) / last2(末尾2字节小端) / auto(全部尝试)", "default": "auto"},
                   }, returns="{matches:[{algo,field,ok}], best}"))
+        r(Command("protocol.analyze", "分析最近捕获帧：公共帧头/帧尾、字节分布、长度字段、校验候选与协议特征；只读启发式分析", "readonly",
+                  self.cmd_protocol_analyze, params={
+                      "last_n": {"type": "integer", "desc": "分析最近多少帧（2~200）", "default": 100, "min": 2, "max": 200},
+                  }, returns="{count, format, signatures, length_fields, checksum_candidates, byte_positions, examples}"))
         r(Command("frames.inspect", "帧结构探测：对缓冲区最近帧找公共帧头、长度字段偏移/字节序、固定尾，给出可用于 framing.set 的规则建议", "readonly",
                   self.cmd_frames_inspect, params={
                       "last_n": {"type": "integer", "desc": "分析最近多少帧", "default": 50},
@@ -496,9 +515,12 @@ class App:
         r(Command("session.use", "切换当前会话；之后的 port.open / send / query 都作用在它上面", "write",
                   self.cmd_session_use, params={"name": {"type": "string", "desc": "会话名", "required": True}},
                   returns="{active}"))
-        r(Command("session.close", "关闭会话连接（不删会话）", "dangerous", self.cmd_session_close,
-                  params={"name": {"type": "string", "desc": "会话名，空则当前会话", "default": ""}},
-                  returns="{closed}"))
+        r(Command("session.close", "关闭会话连接；delete=true 时释放脚本进程并删除会话（可同名重建）",
+                  "dangerous", self.cmd_session_close,
+                  params={"name": {"type": "string", "desc": "会话名，空则当前会话", "default": ""},
+                          "delete": {"type": "bool", "desc": "是否删除会话并释放其脚本 Worker（默认只断连接）",
+                                     "default": False}},
+                  returns="{closed, deleted, actions, active?}"))
         r(Command("codec.list", "可用的字符编码", "readonly", self.cmd_codec_list, returns="codecs: [名称]"))
         r(Command("codec.set", "设置当前会话的收发编码（GBK 中文乱码时改它）", "write",
                   self.cmd_codec_set, params={
@@ -548,6 +570,20 @@ class App:
         r(Command("profile.delete", "删除一条配置", "dangerous", self.cmd_profile_delete,
                   params={"name": {"type": "string", "desc": "配置名", "required": True}},
                   returns="{deleted}"))
+        r(Command("scenario.list", "列出已保存的自动化测试场景", "readonly", self.cmd_scenario_list, returns="scenarios: [{name, steps}]"))
+        r(Command("scenario.get", "读取一个自动化测试场景", "readonly", self.cmd_scenario_get, params={
+                      "name": {"type": "string", "required": True}}, returns="场景定义"))
+        r(Command("scenario.save", "校验并保存场景定义（JSON 步骤，不执行任意代码）", "write", self.cmd_scenario_save, params={
+                      "scenario": {"type": "object", "required": True}}, returns="{saved, steps, path}"))
+        r(Command("scenario.validate", "执行前静态预检场景（命令存在/参数 schema/能力/结构上限），不执行不落盘", "readonly", self.cmd_scenario_validate, params={
+                      "scenario": {"type": "object", "required": True}}, returns="{ok, errors, warnings, stats}"))
+        r(Command("scenario.run", "执行可能向真实设备发送数据的自动化场景；必须显式授权，失败即停止", "dangerous", self.cmd_scenario_run, params={
+                      "name": {"type": "string", "required": True},
+                      "timeout_ms": {"type": "integer", "default": 600000, "min": 1, "max": 600000}}, returns="{ok, completed, results}"))
+        r(Command("scenario.stop", "请求停止当前场景（在步骤边界或 delay 中生效）", "write", self.cmd_scenario_stop, returns="{stop_requested, running}"))
+        r(Command("scenario.status", "查看 Scenario Runner 执行状态", "readonly", self.cmd_scenario_status, returns="{running, stop_requested}"))
+        r(Command("scenario.delete", "删除已保存场景", "dangerous", self.cmd_scenario_delete, params={
+                      "name": {"type": "string", "required": True}}, returns="{deleted}"))
         r(Command("app.audit", "最近的命令审计日志，含调用来源（gui/ai/mcp）", "readonly", self.cmd_audit,
                   params={"limit": {"type": "integer", "desc": "条数", "default": 20}},
                   returns="audit: [{ts, source, name, args, ok}]"))
@@ -637,12 +673,14 @@ class App:
         payload = self._encode(data, encoding, "none")
         interval = max(10, int(interval_ms)) / 1000.0
         self._timer_stop.clear()
-        self._require_link()
+        # 捕获启动瞬间的连接对象：会话切换后 self.active 会指向新会话，
+        # 但本定时器必须继续写它启动时绑定的那条连接，否则数据发到错误设备。
+        link = self._require_link()
 
         def loop() -> None:
             while not self._timer_stop.wait(interval):
                 try:
-                    self.active.write(payload)
+                    link.write(payload)
                 except Exception as exc:  # noqa: BLE001
                     self.events.publish({"type": "error", "message": f"定时发送失败: {exc}"})
                     break
@@ -1000,7 +1038,10 @@ class App:
         items = [item for item in self.macros.load(name) if item.enabled]
         if not items:
             raise ValueError(f"命令集 {name} 里没有已启用的条目")
-        self._require_link()
+        # 捕获启动瞬间的连接与缓冲对象：会话切换后 self.active/self.buffer
+        # 会指向新会话，宏循环必须继续绑定启动时的会话。
+        link = self._require_link()
+        buffer = self.buffer
 
         self.cmd_macro_loop_stop()
         self._loop_stop.clear()
@@ -1022,10 +1063,10 @@ class App:
                 for index, item in enumerate(items):
                     if self._loop_stop.is_set():
                         break
-                    start = self.buffer.last_seq()
+                    start = buffer.last_seq()
                     try:
                         payload = self._encode(item.data, item.encoding, item.eol)
-                        self.active.write(payload)
+                        link.write(payload)
                     except Exception as exc:  # noqa: BLE001 - 断链/格式错都停止循环
                         self._loop_last_error = f"{type(exc).__name__}: {exc}"
                         self.events.publish({"type": "macro_loop", "state": "error",
@@ -1035,7 +1076,7 @@ class App:
                         break
                     if wait_reply > 0:
                         deadline = time.time() + wait_reply
-                        while (self.buffer.last_seq() == start and time.time() < deadline
+                        while (buffer.last_seq() == start and time.time() < deadline
                                and not self._loop_stop.is_set()):
                             time.sleep(0.003)
                     # 用 wait 而不是 sleep，保证停止指令能立刻生效
@@ -1081,6 +1122,8 @@ class App:
             raise ValueError("会话名不能为空")
         if name in self.sessions:
             raise ValueError(f"会话已存在: {name}")
+        if len(self.sessions) >= MAX_SESSIONS:
+            raise ValueError(f"会话数已达上限 {MAX_SESSIONS}，先关闭不再用的会话")
         self.sessions[name] = self._new_session(name)
         return {"created": name, "sessions": list(self.sessions)}
 
@@ -1091,11 +1134,34 @@ class App:
         self.events.publish({"type": "session", "active": name})
         return {"active": name}
 
-    def cmd_session_close(self, name: str = "") -> dict:
+    def cmd_session_close(self, name: str = "", delete: bool = False) -> dict:
+        """关闭会话连接；delete=True 时额外释放脚本 Worker 并移除会话。
+
+        默认 delete=False 保持原有语义（只断连接、保留会话），GUI 刷新列表
+        不会因此丢配置。需要真正回收资源/重建同名会话时用 delete=True。
+        """
         target = name or self._active_session
         if target not in self.sessions:
             raise KeyError(f"没有会话 {target}")
-        return {"closed": target, "actions": self.sessions[target].close()}
+        sess = self.sessions[target]
+        actions = sess.close()
+        result: dict = {"closed": target, "deleted": False, "actions": actions}
+        if delete:
+            # 停掉本会话的脚本进程，释放 Job 句柄，避免 create/close 循环泄漏。
+            sess.scripts.close()
+            del self.sessions[target]
+            result["deleted"] = True
+            # 关闭的是当前会话 → 切到 default 或剩余第一个；全删光则重建 default。
+            if self._active_session == target:
+                if self.sessions:
+                    self._active_session = ("default" if "default" in self.sessions
+                                            else next(iter(self.sessions)))
+                else:
+                    self._active_session = "default"
+                    self.sessions["default"] = self._new_session("default")
+                self.events.publish({"type": "session", "active": self._active_session})
+            result["active"] = self._active_session
+        return result
 
     def cmd_codec_list(self) -> list[str]:
         return CODECS
@@ -1224,6 +1290,11 @@ class App:
                                        "order": order, "ok": True, "body_len": idx})
         best = candidates[0]["algo"] if candidates else ""
         return {"data_len": len(payload), "at": at, "matches": candidates, "best": best}
+
+    def cmd_protocol_analyze(self, last_n: int = 100) -> dict:
+        """对最近捕获帧做只读启发式分析，不自动更改连接或断帧规则。"""
+        frames = self.buffer.raw_frames(max(2, min(200, int(last_n))))
+        return analyze_frames((frame.raw for frame in frames), limit=last_n)
 
     def cmd_frames_inspect(self, last_n: int = 50) -> dict:
         frames = [f.raw for f in self.buffer.raw_frames(max(2, int(last_n)))]
@@ -1685,6 +1756,92 @@ class App:
 
     def cmd_audit(self, limit: int = 20) -> list[dict]:
         return self.bus.audit(limit)
+
+    # ---------- Scenario Runner ----------
+    def _scenario_command_capability(self, name: str) -> str:
+        try:
+            return self.bus.get(name).capability
+        except KeyError:
+            return ""
+
+    def _scenario_preflight(self, scenario: dict) -> dict:
+        """执行前静态预检，绝不触发真实 handler。"""
+        from .scenarios import preflight
+        return preflight(
+            scenario,
+            self.bus.has,
+            lambda name, args: self.bus.check_args(name, args),
+            self._scenario_command_capability,
+        )
+
+    def _scenario_call(self, command: str, args: dict) -> dict:
+        if command.startswith("scenario."):
+            return {"ok": False, "error": "场景内禁止递归调用 Scenario Runner"}
+        spec = self.bus.get(command)
+        if spec.capability in ("persistent", "destructive"):
+            # background 命令允许场景启动，但要登记 owner 以便结束回收；
+            # 其余 persistent/destructive 仍禁止。
+            from .scenarios import BACKGROUND_CMDS
+            if command not in BACKGROUND_CMDS:
+                return {"ok": False,
+                        "error": f"场景禁止调用 {spec.capability} 能力命令: {command}"}
+        result = self.bus.call(command, args, source="scenario", allow_dangerous=False)
+        owner = self._scenario_owner
+        if result.get("ok") and owner and command in ("timer.start", "macro.loop_start"):
+            self._scenario_owned.setdefault(owner, set()).add(command)
+        return result
+
+    def cmd_scenario_list(self) -> list[dict]:
+        return self.scenarios.list()
+
+    def cmd_scenario_get(self, name: str) -> dict:
+        return self.scenarios.get(name)
+
+    def cmd_scenario_save(self, scenario: dict) -> dict:
+        return self.scenarios.save(scenario)
+
+    def cmd_scenario_validate(self, scenario: dict) -> dict:
+        """纯静态预检一份场景定义（不落盘、不执行）。"""
+        return self._scenario_preflight(scenario)
+
+    def _reclaim_scenario_tasks(self, owner: str) -> None:
+        """场景结束（成功/失败/停止/超时）时只回收该 owner 启动的后台任务。"""
+        owned = self._scenario_owned.pop(owner, set())
+        stopped = []
+        if "timer.start" in owned and self._timer_cfg is not None:
+            self.cmd_timer_stop()
+            stopped.append("timer")
+        if "macro.loop_start" in owned and self._loop_cfg is not None:
+            self.cmd_macro_loop_stop()
+            stopped.append("macro_loop")
+        if stopped:
+            self.events.publish({"type": "scenario_reclaim", "owner": owner,
+                                 "stopped": stopped})
+
+    def cmd_scenario_run(self, name: str, timeout_ms: int = 600000) -> dict:
+        spec = self.scenarios.get(name)
+        report = self._scenario_preflight(spec)
+        if not report["ok"]:
+            return {"ok": False, "error": "场景预检未通过", "preflight": report}
+        owner = f"{time.time_ns()}-{threading.get_ident()}"
+        previous_owner = self._scenario_owner
+        self._scenario_owner = owner
+        self._scenario_owned[owner] = set()
+        try:
+            return self.scenario_runner.run(spec, timeout_ms)
+        finally:
+            # 无论成功/失败/停止/超时/异常，都按 owner 回收后台任务并恢复现场。
+            self._reclaim_scenario_tasks(owner)
+            self._scenario_owner = previous_owner
+
+    def cmd_scenario_stop(self) -> dict:
+        return self.scenario_runner.stop()
+
+    def cmd_scenario_status(self) -> dict:
+        return self.scenario_runner.status()
+
+    def cmd_scenario_delete(self, name: str) -> dict:
+        return self.scenarios.delete(name)
 
     # ---------- 内部 ----------
     def _encode(self, data: str, encoding: str, eol: str) -> bytes:

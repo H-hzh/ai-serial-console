@@ -42,8 +42,12 @@ def main() -> int:
        all(hasattr(w, n) for n in ("wave_chart", "wave_view", "wave_channel_list",
                                    "wave_points", "wave_pause", "wave_hint")))
 
-    # 激活解析脚本，灌入带数值字段的帧（ef_demo 要求帧长 >= 10）
-    core.bus.call("script.activate", {"name": "ef_demo"}, source="test")
+    # 激活仓库内已跟踪的演示脚本（ef_demo.py 只存在于本机、被 gitignore，
+    # CI 干净检出里不可用），灌入带数值字段的帧。
+    activated = core.bus.call("script.activate", {"name": "demo_ef_parser"}, source="test")
+    if not activated.get("ok"):
+        raise AssertionError(f"仓库内演示解析脚本激活失败: {activated}")
+    ck("激活仓库内演示解析脚本成功", True, str(activated))
 
     def feed(i: int) -> None:
         raw = bytes([0xEF, 0xEF, 0x04, 0x01, 0x02, i & 0xFF,
@@ -60,30 +64,47 @@ def main() -> int:
        str(w.wave.counts()))
     ck("通道列表自动发现字段", len(w.wave.fields_for(session)) >= 1,
        str(w.wave.fields_for(session)))
+    if not w.wave.fields_for(session):
+        raise AssertionError(
+            "波形数据为空：请检查脚本解析输出；"
+            f"active_script={core.session.scripts.active_name!r}, "
+            f"activated={activated}, counts={w.wave.counts()}"
+        )
 
     # 切到波形页并勾选一个通道
     w.tabs.setCurrentIndex(wave_idx)
+    # Make the test's target session explicit before synchronizing the UI list.
+    core._active_session = session
     w.wave_channel_list.blockSignals(False)
-    if w.wave_channel_list.count() == 0:
-        w._wave_sync_channels()
+    w._wave_sync_channels()
     qapp.processEvents()
+    channel_names = [w.wave_channel_list.item(i).text()
+                     for i in range(w.wave_channel_list.count())]
     ck("通道列表非空", w.wave_channel_list.count() >= 1,
-       str([w.wave_channel_list.item(i).text() for i in range(w.wave_channel_list.count())]))
+       f"active={w._active_session_name()} fields={w.wave.fields_for(session)} "
+       f"items={channel_names}")
 
-    first = w.wave_channel_list.item(0)
-    first.setSelected(True)
-    qapp.processEvents()
-    w._wave_flush(force=True)
-    qapp.processEvents()
-    ck("勾选后生成曲线 series", len(w._wave_series) >= 1, str(list(w._wave_series)))
-    series = next(iter(w._wave_series.values()))
-    ck("曲线含数据点", series.count() >= 1, f"count={series.count()}")
+    first = w.wave_channel_list.item(0) if w.wave_channel_list.count() else None
+    if first is not None:
+        first.setSelected(True)
+        qapp.processEvents()
+        w._wave_flush(force=True)
+        qapp.processEvents()
+    selected_channels = w._selected_channels()
+    ck("选中状态映射为内部通道键", bool(selected_channels),
+       f"selected={selected_channels}, items={channel_names}")
+    ck("勾选后生成曲线 series", len(w._wave_series) >= 1,
+       f"series={list(w._wave_series)}, selected={selected_channels}")
+    series = next(iter(w._wave_series.values()), None)
+    ck("曲线含数据点", series is not None and series.count() >= 1,
+       f"count={series.count() if series else 0}")
 
     # 点数上限：设为允许的最小值 10 后重绘，曲线点数应被截到 10（原 12）
     w.wave_points.setValue(10)
     qapp.processEvents()
-    series = next(iter(w._wave_series.values()))
-    ck("点数上限生效", series.count() == 10, f"count={series.count()}")
+    series = next(iter(w._wave_series.values()), None)
+    ck("点数上限生效", series is not None and series.count() == 10,
+       f"count={series.count() if series else 0}")
 
     # 冻结：再灌帧不应改变曲线点数
     w.wave_pause.setChecked(False)

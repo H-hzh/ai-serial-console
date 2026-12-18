@@ -14,12 +14,15 @@ import json
 import os
 import socket
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.app import App
+from core.bus import Command
 import rpc_server
 
 # 强制本地直连，避免系统代理干扰
@@ -153,11 +156,15 @@ def main() -> int:
     app4 = App()
     srv4, base4 = start(app4)
     try:
-        code, out = request(base4, "/call", "POST",
-                            {"command": "app.status", "pad": "x" * (1024 * 1024 + 100)})
+        port = srv4.server_port
+        # Send only the oversized Content-Length header. The server is required
+        # to reject it before reading a body, so sending 1MB can race its close
+        # and cause a client-side BrokenPipeError rather than testing HTTP 413.
+        code, out = raw_request(port, "POST", "/call", headers={
+            "Content-Length": str(rpc_server.MAX_BODY + 1)
+        })
         ck("超大请求体返回 413", code == 413, str(code))
 
-        port = srv4.server_port
         code, out = raw_request(port, "POST", "/call", b'{"command":"app.status"}',
                                 {"Content-Length": "-1"})
         ck("负数 Content-Length 返回 400", code == 400, str((code, out))[:120])
@@ -201,13 +208,40 @@ def main() -> int:
     app7 = App()
     srv7, base7 = start(app7)
     try:
+        # 用一个可控的阻塞命令占满闸门，避免依赖 frames.capture(700ms) 的时序：
+        # 先让 MAX_CONCURRENT 个请求真正进入 handler，再放行，结果才是确定性的。
+        release = threading.Event()
+        entered = threading.Semaphore(0)
+
+        def hold():
+            entered.release()
+            release.wait(10)
+            return {"held": True}
+
+        app7.bus.register(Command("test.hold", "并发上限测试用阻塞命令", "readonly", hold))
+
         def slow_call(_):
             return request(base7, "/call", "POST",
-                           {"command": "frames.capture", "args": {"ms": 700}})[0]
+                           {"command": "test.hold", "args": {}})[0]
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
-            codes = list(pool.map(slow_call, range(16)))
-        ck("并发请求超过上限时 429", codes.count(429) > 0 and codes.count(200) <= rpc_server.MAX_CONCURRENT,
+            futures = [pool.submit(slow_call, _)
+                       for _ in range(16)]
+            for _ in range(rpc_server.MAX_CONCURRENT):
+                if not entered.acquire(timeout=5):
+                    break
+            # 等被拒的 8 个请求都收到 429 再放行；否则晚到的请求会在放行后
+            # 拿到 200，200 的数量又会变成随调度浮动的假失败。
+            deadline = time.time() + 5
+            expected_rejected = 16 - rpc_server.MAX_CONCURRENT
+            while sum(f.done() for f in futures) < expected_rejected and time.time() < deadline:
+                time.sleep(0.01)
+            release.set()
+            codes = [f.result(timeout=10) for f in futures]
+
+        ck("并发请求超过上限时 429",
+           codes.count(200) == rpc_server.MAX_CONCURRENT
+           and codes.count(429) == 16 - rpc_server.MAX_CONCURRENT,
            f"200={codes.count(200)} 429={codes.count(429)}")
     finally:
         srv7.shutdown(); srv7.server_close()
